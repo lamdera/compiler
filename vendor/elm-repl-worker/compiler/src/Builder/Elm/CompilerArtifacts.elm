@@ -466,17 +466,25 @@ getTypeEntry table =
 
 
 {-| AST.Prim.Fields.decode: dict32 of the fields, then each one's position in the
-source, as a u8, u16 or u32 by the number of fields. -}
+source, as a u8, u16 or u32 by the number of fields.
+
+@LAMDERA Since the Elm 0.19.4 merge (f5406f6e, upstream's eb8ac039) the positions come
+after a tag: 0 for fields with no source order (inferred records), and nothing after
+it, or 1 and then the positions. Fields with no order get the key order, 0, 1, ...,
+which is the order the compiler flattens them in. -}
 getFields : Get IType -> Get (TList ( Name, Int, IType ))
 getFields ref =
   BG.bind (list32 (BG.liftM2 Tuple.pair getName ref)) <| \fields ->
+  BG.bind u8 <| \tag ->
   let
     n = List.length fields
     width = if n <= 0x100 then u8 else if n <= 0x10000 then u16 else u32
+    withOrder order = List.map2 (\( name, tipe ) i -> ( name, i, tipe )) fields order
   in
-  BG.fmap
-    (\order -> List.map2 (\( name, tipe ) i -> ( name, i, tipe )) fields order)
-    (BG.getSequence width n)
+  if tag == 0 then
+    BG.return (withOrder (List.range 0 (n - 1)))
+  else
+    BG.fmap withOrder (BG.getSequence width n)
 
 
 {-| A type as this worker writes it, given the names of the variables it can refer to. -}
