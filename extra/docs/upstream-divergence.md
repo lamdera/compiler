@@ -10,6 +10,12 @@ Upstream as of 2026-11-06: the `0.19.4` branch of elm/compiler is still at the
 `0.19.4-beta` tag (0b0d3f8d), and `main` is at 0.19.3. None of the bugs below is fixed
 upstream yet.
 
+Upstream as of 2026-12-04: the `0.19.4` tag (f5406f6e, "better record type inference",
+the revised 0.19.4 binaries) is merged. Most of the 0.19.4-beta bugs below are fixed there,
+and for those we dropped our fix and took upstream's code: see "Fixed upstream in 0.19.4".
+`main` has one more commit, 58d72255 (TOO MANY ARGS said "got 3" for four arguments),
+which is not in the tag or in the released binaries, and not merged.
+
 
 ## At each upstream release
 
@@ -32,22 +38,32 @@ elm-0.19.x` for the release, once it is on npm, to see where we differ from it),
 
 | Bug | Our commit | Upstream knows | Test case |
 |-----|------------|----------------|-----------|
-| Recursive top-level functions are missing from the JS output, `List.foldl` included (`optRecDefs` folds over `defs`, not `def : defs`) | 5906932a | Reported by someone else, with this fix | recursive top-level functions are in the JS output |
-| A port module can't expose its ports (`toInterface` leaves the ports out) | 6662f240 | Reported by someone else, no cause given | a port module can expose its ports |
-| AMBIGUOUS NAME for a type exposed by two imports, so elm-geometry 3.11.0 and 4.0.0 don't build. We bring back 0.19.1's rule for types exposed by name: the later import wins. Possibly intended upstream | a2761c82 | Reported by someone else (the `Json.Decode.Value` / `Json.Encode.Value` case) | a type exposed by two imports...; Json.Decode.Value and Json.Encode.Value both exposed |
-| A `.elmi` with an unannotated record function reads back corrupt, or the read hangs (`eOrder` writes no order for unordered fields) | aaba6a09 | Reported by someone else, cause given, no fix | an unannotated record function's .elmi reads back... |
-| `ident x = x` is exported as `a -> b` (`getFlex` stores the unnamed variable back) | 18f564dd | Being reported by us (Elm Slack) | an unannotated identity function is exported as a -> a |
-| `Map.!` crash on unannotated mutually recursive functions (`toUniques` never clears its marks) | 18f564dd | Being reported by us (Elm Slack) | unannotated mutually recursive functions |
-| `initState` writes 16 bytes into a 5 byte array. It can crash the GC when the array ends a nursery block | 18f564dd | Being reported by us (Elm Slack) | No test: an Elm build can't show it. Build `Type/Type.hs` with `-fcheck-prim-bounds` and `initState` NOINLINE: compiling `ident x = x` must not stop with "out of bounds array access" |
-| Two extensible records that each have a field the other lacks: INFINITE TYPE, or an Int/String mismatch let through (`unifyExtExt` unifies each row with its own record's extra fields) | ad2e9e83 | Reported by someone else, cause suspected, no fix | two extensible records...; the same field used as an Int and a String... |
-| An alias of a function type in an annotation gives the arguments the alias's own variables: wrong TYPE MISMATCH, or a bus error (`canTypedArgs` doesn't fill in the alias's arguments) | a35403ea | Reported by someone else (both symptoms), cause suspected | an alias of a function type in an annotation |
-| Crash in the hint for 2 or 3 unexpected record fields (`problemToHint` lists `expected`, which is empty) | 9ccf2406 | Reported by someone else, unsure of the fix | the hint for two unexpected record fields |
-| Segfault or bus error type checking deeply nested lets (20 is enough) (`nearestSquare` returns the bit length, not the next power of two) | see `Type/Pools.hs` | Reported by someone else, with this fix | deeply nested lets |
-| `_ = ...` let bindings run in reverse source order, so `Debug.log` lines in a let print bottom to top (`toNodes` numbers destructures first to last, and `Graph.toSCC` emits unconnected nodes highest name first). We number them last to first, so destructures (`_`, tuples, records) run in source order among themselves, as `_` ones did up to 0.19.3 | see `Canonicalize/Expression.hs` | Not reported | let destructures run in source order; and elm-test-suite's elm/DebugLogOrderingTest |
-| `()` is comparable (`unifyFlexWithStructure` merges `Unit1` with a comparable flex). We reject it, as 0.19.3 did | see `Type/Unify.hs` | Reported by someone else | () is not comparable |
-| Docs for an extensible alias given an extensible record (`type alias B a = A { a \| x : Int }`, `A` itself `{ a \| ... }`) never finish and use memory until the machine runs out. Docs are built for every dependency, so any app depending on such a package does too (canceraiddev/elm-form-builder: 73GB). `extend` in `I.dealias` looked an already substituted record's variable up again. We do what `Type.Type`'s `goExtRec` does | see `Elm/Interface.hs` | Reported by someone else (as a `--docs` hang) | docs for an extensible alias given an extensible record |
-| An alias of the empty record (`type alias Empty = {}`) has no constructor, so `Empty` is not a value. 0.19.1 had one: the value `{}`. eriktim/elm-protocol-buffers 1.2.0 uses it, so it and every package depending on it (elm-grpc) fail to build. 0.19.4 handles `{}` apart from records with fields, and only those get a constructor | see `Canonicalize/TypeDecl.hs` | Reported by someone else | an alias of the empty record has a constructor, in its module and imported |
+| `_ = ...` let bindings run in reverse source order, so `Debug.log` lines in a let print bottom to top (`toNodes` numbers destructures first to last, and `Graph.toSCC` emits unconnected nodes highest name first). We number them last to first, so destructures (`_`, tuples, records) run in source order among themselves, as `_` ones did up to 0.19.3 | see `Canonicalize/Expression.hs` | Reported by beta testers against the 0.19.4 binaries (a `Debug.log` before a crash in a let no longer prints) | let destructures run in source order; and elm-test-suite's elm/DebugLogOrderingTest |
+| Docs for an extensible alias given an extensible record (`type alias B a = A { a \| x : Int }`, `A` itself `{ a \| ... }`) never finish and use memory until the machine runs out. Docs are built for every dependency, so any app depending on such a package does too (canceraiddev/elm-form-builder: 73GB). `extend` in `I.dealias` looked an already substituted record's variable up again. We do what `Type.Type`'s `goExtRec` does. 0.19.4 final fixes the `TExtRec` case the same way (7043af45), but still maps over the already substituted arguments of a `TAlias`, so we keep that part | see `Elm/Interface.hs` | Reported by someone else (as a `--docs` hang) | docs for an extensible alias given an extensible record |
 | Type variable indexes past 254 wrap in `.elmi` files: `E.array8` escapes the count but the indexes are written as a bare byte. Plain Elm needs over 255 type variables in one annotation to reach it, Lamdera's generated Wire3 codecs reach 510 | 727dcb9a | Not reported | No test. The commit message describes the case |
+
+
+## Fixed upstream in 0.19.4
+
+0.19.4-beta bugs we fixed first, that 0.19.4 final fixes too. At the merge we took
+upstream's code and dropped ours (keeping the `@LAMDERA` comments, which now say so), and
+the cases in Test.Upstream0194 still pass.
+
+| Bug | Our commit | Upstream knows | Test case | Upstream's fix |
+|-----|------------|----------------|-----------|----------------|
+| Recursive top-level functions are missing from the JS output, `List.foldl` included (`optRecDefs` folds over `defs`, not `def : defs`) | 5906932a | Reported by someone else, with this fix | recursive top-level functions are in the JS output | cb53f058 |
+| A port module can't expose its ports (`toInterface` leaves the ports out) | 6662f240 | Reported by someone else, no cause given | a port module can expose its ports | 411df7ec (with an effect module's command and subscription) |
+| AMBIGUOUS NAME for a type exposed by two imports, so elm-geometry 3.11.0 and 4.0.0 don't build. We bring back 0.19.1's rule for types exposed by name: the later import wins. Possibly intended upstream | a2761c82 | Reported by someone else (the `Json.Decode.Value` / `Json.Encode.Value` case) | a type exposed by two imports...; Json.Decode.Value and Json.Encode.Value both exposed | c7f7b670 (a later import's type always wins, exposed by name or by (..)) |
+| A `.elmi` with an unannotated record function reads back corrupt, or the read hangs (`eOrder` writes no order for unordered fields) | aaba6a09 | Reported by someone else, cause given, no fix | an unannotated record function's .elmi reads back... | eb8ac039 (a tag before the order: 0 unordered, 1 ordered; the `.elmi` format is upstream's again) |
+| `ident x = x` is exported as `a -> b` (`getFlex` stores the unnamed variable back) | 18f564dd | Being reported by us (Elm Slack) | an unannotated identity function is exported as a -> a | 1dea33e7 |
+| `Map.!` crash on unannotated mutually recursive functions (`toUniques` never clears its marks) | 18f564dd | Being reported by us (Elm Slack) | unannotated mutually recursive functions | a2d381ea |
+| `initState` writes 16 bytes into a 5 byte array. It can crash the GC when the array ends a nursery block | 18f564dd | Being reported by us (Elm Slack) | No test: an Elm build can't show it. Build `Type/Type.hs` with `-fcheck-prim-bounds` and `initState` NOINLINE: compiling `ident x = x` must not stop with "out of bounds array access" | 21da0642 |
+| Two extensible records that each have a field the other lacks: INFINITE TYPE, or an Int/String mismatch let through (`unifyExtExt` unifies each row with its own record's extra fields) | ad2e9e83 | Reported by someone else, cause suspected, no fix | two extensible records...; the same field used as an Int and a String... | 1560565a |
+| An alias of a function type in an annotation gives the arguments the alias's own variables: wrong TYPE MISMATCH, or a bus error (`canTypedArgs` doesn't fill in the alias's arguments) | a35403ea | Reported by someone else (both symptoms), cause suspected | an alias of a function type in an annotation | 338f53a4 |
+| Crash in the hint for 2 or 3 unexpected record fields (`problemToHint` lists `expected`, which is empty) | 9ccf2406 | Reported by someone else, unsure of the fix | the hint for two unexpected record fields | a55f4e5d (D.commaSep takes a non-empty list) |
+| Segfault or bus error type checking deeply nested lets (20 is enough) (`nearestSquare` returns the bit length, not the next power of two) | see `Type/Pools.hs` | Reported by someone else, with this fix | deeply nested lets | 763af4e8 |
+| `()` is comparable (`unifyFlexWithStructure` merges `Unit1` with a comparable flex). We reject it, as 0.19.3 did | see `Type/Unify.hs` | Reported by someone else | () is not comparable | 367b3a8e |
+| An alias of the empty record (`type alias Empty = {}`) has no constructor, so `Empty` is not a value. 0.19.1 had one: the value `{}`. eriktim/elm-protocol-buffers 1.2.0 uses it, so it and every package depending on it (elm-grpc) fail to build. 0.19.4 handles `{}` apart from records with fields, and only those get a constructor | see `Canonicalize/TypeDecl.hs` | Reported by someone else | an alias of the empty record has a constructor, in its module and imported | d89100b9 (a CRecord with no fields) |
 
 
 ## Older upstream bugs we fix
@@ -70,7 +86,22 @@ elm-0.19.x` for the release, once it is on npm, to see where we differ from it),
 Still present in 1.6.0. We leave these to upstream, unless an app turns out to need one
 before then. Reported upstream by someone else, unless the entry says otherwise:
 
-- A module's name isn't checked against its file path.
+- (none left from 0.19.4-beta, see below)
+
+Fixed by the 0.19.4 merge, checked against the official 0.19.4 binary:
+
+- A module's name isn't checked against its file path. (4cf0fcc4: MODULE NAME MISMATCH)
 - Two ports with the same name, or a port and a value with the same name, compile.
-- Errors print `List.List Int` instead of `List Int`.
+  (6eccccae: NAME CLASH)
+- Errors print `List.List Int` instead of `List Int`. (e513f4fe)
 - BAD TYPE ANNOTATION counts one too many arguments ("3 arguments" for `f x y`).
+  (17448892)
+
+Present in the official 0.19.4 binary and in 1.6.0 (reported by beta testers; Evan is on
+them):
+
+- TOO MANY ARGS says "got 3" for `Html.div [] [] [] []`, which has four. Fixed on upstream
+  `main` (58d72255, after the tag), not merged.
+- `same : List (WithId record) -> List (WithId record)` applied to a `List (WithId Item)`
+  (`type alias WithId r = { r | id : String }`, `Item = { id : String }`) gives TYPE
+  MISMATCH "List (WithId {})" vs "List (WithId Item)". 0.19.1 compiles it.

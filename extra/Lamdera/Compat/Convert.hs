@@ -420,7 +420,7 @@ aliasOf decl =
 {-| A type and the registry of its type variables, in the order Canonicalize.Type
 registers them. -}
 type Vars =
-  TI.Registry T.Var
+  TI.Registry -- (Registry T.Var before 0.19.4 final made it monomorphic in T.Var)
 
 
 toAnnotation :: Env -> Can.Annotation -> I.Annotation
@@ -878,11 +878,12 @@ recordCtor h n typeName (I.Alias mask vars aliased@(I.Aliased tipe)) =
         result = I.TAlias h typeName mask (TI.imap I.TVar vars) aliased
         anno = I.Forall vars (snoc1 t ts result)
       in
-      New.CRecord h n anno f fs
+      New.CRecord h n anno (f:fs)
 
     I.TEmpty ->
       -- an alias of {}: its constructor is the value {} (Canonicalize.TypeDecl.addAlias)
-      New.Empty
+      -- (0.19.4 final: a CRecord with no fields, as Canonicalize gives it; was New.Empty)
+      New.CRecord h n (I.Forall vars (I.TAlias h typeName mask (TI.imap I.TVar vars) aliased)) []
 
     _ ->
       error $ "Lamdera.Compat.Convert.recordCtor: not a record alias " ++ N.toChars n

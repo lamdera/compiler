@@ -127,7 +127,7 @@ checkAliasVars alias@(A.At aliasRegion (Src.Alias (A.At _ name) args tipe)) =
   in
   do  boundVars <- dedup (E.DuplicateAliasArg name) (List.foldl' addArg Dups.none args)
       let freeVars = addVars Map.empty tipe
-      let overlap = Map.size (Map.intersection boundVars freeVars)
+      let overlap = Map.intersectionSize boundVars freeVars
       if Map.size boundVars == overlap && Map.size freeVars == overlap
         then return $ Alias1 alias (Env.Arity (Map.size boundVars))
         else
@@ -221,7 +221,7 @@ data Variant =
 data TEnv =
   TEnv
     { _t_env :: Env.Env
-    , _t_vars :: T.Registry T.Var
+    , _t_vars :: T.Registry
     , _t_locals :: Map.Map T.Name Local1
     }
 
@@ -457,7 +457,7 @@ addAlias home mask (Alias (A.At region name) vars _ localType) (State ctors decl
     TUnit             -> goNormal $ I.TUnit
     TPair   a b       -> goNormal $ I.TPair   (go a) (go b)
     TTriple a b c     -> goNormal $ I.TTriple (go a) (go b) (go c)
-    TEmpty            -> goEmpty
+    TEmpty            -> goEmpty -- TODO remove EMPTY_CONSTRUCTOR
     TRecord fs        -> goRecord fs
     TExtRec fs e      -> goNormal $ I.TExtRec (F.map go fs) e
   where
@@ -481,12 +481,16 @@ addAlias home mask (Alias (A.At region name) vars _ localType) (State ctors decl
     in 0.19.1 (`type alias Empty = {}` then `Decode.succeed Empty`). 0.19.4 gives it
     none, as it does any alias that is not of a record with fields, so published
     packages that use one (eriktim/elm-protocol-buffers) stopped compiling.
+    (0.19.4 final gives it one again upstream, d89100b9: a Record with no fields,
+    which is the code below. 0.19.4-beta had none.)
     -}
     goEmpty =
       let
         aliased   = I.Aliased I.TEmpty
         info      = Env.AliasInfo mask (Env.Arity (A.size vars)) aliased
-        newCtors  = Dups.insert (T.nameToName name) region (Env.Alias home Env.EmptyRecord) ctors
+        anno      = I.Forall vars $ I.TAlias home name mask (T.imap I.TVar vars) aliased
+        ctor      = Env.Record anno []
+        newCtors  = Dups.insert (T.nameToName name) region (Env.Alias home ctor) ctors
         newDecls  = Map.insert name (Can.Alias (I.Alias mask vars aliased)) decls
         newLocals = Map.insert name (Alias3 info) locals
       in
@@ -499,7 +503,7 @@ addAlias home mask (Alias (A.At region name) vars _ localType) (State ctors decl
         (f,fs)    = F.flatten dict
         info      = Env.AliasInfo mask (Env.Arity (A.size vars)) aliased
         anno      = I.Forall vars $ lambda f fs (I.TAlias home name mask (T.imap I.TVar vars) aliased)
-        ctor      = Env.Record anno (fst f) (List.map fst fs)
+        ctor      = Env.Record anno (fst f : List.map fst fs)
         newCtors  = Dups.insert (T.nameToName name) region (Env.Alias home ctor) ctors
         newDecls  = Map.insert name (Can.Alias (I.Alias mask vars aliased)) decls
         newLocals = Map.insert name (Alias3 info) locals

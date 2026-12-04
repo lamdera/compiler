@@ -106,9 +106,11 @@ data UnionCtor
   | Void    I.Annotation Can.PType
 
 
-data AliasCtor
-  = Record I.Annotation N.Name [N.Name]
-  | EmptyRecord -- @LAMDERA `type alias Empty = {}`: its constructor is the value {}, as in 0.19.1
+-- @LAMDERA `type alias Empty = {}`: its constructor is the value {}, as in 0.19.1. Lamdera
+-- had an EmptyRecord constructor here for it on 0.19.4-beta; 0.19.4 final does the same
+-- upstream with a Record of no fields (d89100b9).
+data AliasCtor =
+  Record I.Annotation [N.Name] -- TODO remove EMPTY_CONSTRUCTOR
 
 
 

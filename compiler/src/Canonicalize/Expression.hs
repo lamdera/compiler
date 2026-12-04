@@ -222,10 +222,11 @@ toUnionCtor name home ctor =
 
 
 toAliasCtor :: N.Name -> ModuleName.Canonical -> Env.AliasCtor -> Result Can.Expr_
-toAliasCtor name home (Env.Record anno f fs) =
-  pure $ Can.CRecord home name anno f fs
-toAliasCtor _ _ Env.EmptyRecord =
-  pure Can.Empty -- @LAMDERA see TypeDecl.addAlias
+toAliasCtor name home (Env.Record anno fs) =
+  -- @LAMDERA see TypeDecl.addAlias: an alias of {} has a constructor, the value {}. Lamdera
+  -- had its own Env.EmptyRecord / Can.Empty for it on 0.19.4-beta; 0.19.4 final gives it
+  -- one upstream (d89100b9, a CRecord with no fields), which is what this is now.
+  pure $ Can.CRecord home name anno fs
 
 
 

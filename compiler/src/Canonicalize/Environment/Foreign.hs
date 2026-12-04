@@ -48,7 +48,7 @@ newtype Result a =
 
 initialize :: ModuleName.Canonical -> Map.Map Module.Name I.Interface -> [Src.Import] -> Result Env.Env
 initialize home ifaces imports =
-  toEnv home . List.foldl' mergeInOrder empty <$> traverse (init ifaces) (toSafeImports home imports) -- @LAMDERA was List.foldr merge empty
+  toEnv home . List.foldl' merge empty <$> traverse (init ifaces) (toSafeImports home imports) -- @LAMDERA was List.foldr merge empty
 
 
 
@@ -66,16 +66,11 @@ initialize home ifaces imports =
 -- reports AMBIGUOUS NAME on it, so the package (and every app using it) no longer builds.
 -- So the imports are merged in order, and the types an import exposes by name replace
 -- what is there, as before. Everything else merges exactly as upstream merges it.
-
-
-mergeInOrder :: State -> (Bool, State) -> State
-mergeInOrder acc (isExplicit, state) =
-  let
-    merged = merge acc state
-  in
-  if isExplicit
-    then merged { _types = Map.union (_types state) (_types acc) }
-    else merged
+--
+-- (0.19.4 final, c7f7b670, goes back further than that: in `merge` a later import's type
+-- replaces an earlier one's whether it is exposed by name or by (..), "to match 0.19.3
+-- and lower". That covers the case above, so Lamdera's own mergeInOrder, which did it for
+-- types exposed by name only, is gone and the imports fold with upstream's `merge`.)
 
 
 
@@ -123,7 +118,7 @@ merge :: State -> State -> State
 merge (State vs1 ts1 cs1 bs1 qvs1 qts1 qcs1) (State vs2 ts2 cs2 bs2 qvs2 qts2 qcs2) =
   State
     { _vals    = Map.unionWithKey Env.mergeValuesFor vs1 vs2 -- @LAMDERA the `log` rescue, see Env.mergeValuesFor
-    , _types   = Map.unionWith Env.mergeTypes  ts1 ts2
+    , _types   = Map.unionWith (\_ t -> t) {-Env.mergeTypes-} ts1 ts2 -- TODO 1.0 -- this is wrong to avoid breaking changes in 0.19.4
     , _ctors   = Map.unionWith Env.mergeTypes  cs1 cs2
     , _binops  = Map.union bs1 bs2
     , _q_vals  = Map.unionWith (Map.unionWith Env.mergeValues) qvs1 qvs2
@@ -158,7 +153,7 @@ isNormal (Src.Import (A.At _ name) maybeAlias _) =
 -- INITIALIZE IMPORTS
 
 
-init :: Map.Map Module.Name I.Interface -> Src.Import -> Result (Bool, State) -- @LAMDERA whether it exposes names, see mergeInOrder
+init :: Map.Map Module.Name I.Interface -> Src.Import -> Result State -- @LAMDERA (was Result (Bool, State), whether it exposes names, for mergeInOrder; see EXPLICITLY EXPOSED TYPES)
 init ifaces (Src.Import (A.At _ name) maybeAlias exposing) =
   let
     (I.Interface pkg values types binops) = $(Map.require 'init) name ifaces Module.toChars
@@ -177,11 +172,11 @@ init ifaces (Src.Import (A.At _ name) maybeAlias exposing) =
   in
   case exposing of
     Src.Open ->
-      pure $ (,) False $ State vs ts cs bs qvs qts qcs
+      pure $ State vs ts cs bs qvs qts qcs
 
     Src.Explicit exposeds ->
       do  (Exposing uppers lowers ops) <- checkExposing exposeds
-          (\v (t,c) b -> (,) True $ State v t c b qvs qts qcs)
+          (\v (t,c) b -> State v t c b qvs qts qcs)
             <$> toExposedValues home lowers vs
             <*> toExposedTypes  home uppers nodes
             <*> toExposedBinops home ops bs
@@ -346,7 +341,7 @@ toAliasAndCtors home name (I.Alias mask vars aliased@(I.Aliased tipe)) =
       I.TUnit            -> Nothing
       I.TPair _ _        -> Nothing
       I.TTriple _ _ _    -> Nothing
-      I.TEmpty           -> Just (T.nameToName name, Env.Alias home Env.EmptyRecord) -- @LAMDERA see TypeDecl.addAlias
+      I.TEmpty           -> Just emptyCtor -- TODO remove EMPTY_CONSTRUCTOR -- @LAMDERA see TypeDecl.addAlias
       I.TRecord fs       -> Just (toCtor fs)
       I.TExtRec _ _      -> Nothing
   where
@@ -357,7 +352,15 @@ toAliasAndCtors home name (I.Alias mask vars aliased@(I.Aliased tipe)) =
         anno            = I.Forall vars $ List.snoc1 (I.TLambda t) ts result
       in
       ( T.nameToName name
-      , Env.Alias home (Env.Record anno n ns)
+      , Env.Alias home (Env.Record anno (n:ns))
+      )
+
+    emptyCtor =
+      let
+        result = I.TAlias home name mask (T.imap I.TVar vars) aliased
+      in
+      ( T.nameToName name
+      , Env.Alias home (Env.Record (I.Forall vars result) [])
       )
 
 

@@ -169,6 +169,7 @@ unifyFlexWithStructure context (T.Var _ con) flatType content =
         T.Number     -> if M.isNumber     m then merge context content  else mismatch
 
     -- @LAMDERA 0.19.4-beta made () comparable; 0.19.1 to 0.19.3 rejected it
+    -- (0.19.4 final rejects it again upstream, 367b3a8e; the code below is upstream's)
     Unit1 ->
       case con of
         T.Any        -> merge context content
@@ -520,11 +521,15 @@ unifyExtExt context partial1 ext1 content partial2 ext2 otherContent =
               -- 0.19.4-beta unified each row with its own record's fields instead, so
               -- `if c then f model else { model | b = 1 }` with
               -- `f : { m | a : Int } -> { m | a : Int }` gave model an INFINITE TYPE.
+              -- (0.19.4 final fixes it the same way upstream, 1560565a, naming the two the
+              -- other way round as the branches above do: below it is leftover2, the fields
+              -- only the second record has, that the first record's row stands for. This is
+              -- upstream's code.)
               do  ext       <- fresh context flexAny
-                  leftover1 <- fresh context (diff partial2 partial1 ext)
-                  leftover2 <- fresh context (diff partial1 partial2 ext)
-                  subUnify ext1 leftover1
-                  subUnify leftover2 ext2
+                  leftover1 <- fresh context (diff partial1 partial2 ext)
+                  leftover2 <- fresh context (diff partial2 partial1 ext)
+                  subUnify ext1 leftover2
+                  subUnify leftover1 ext2
                   merge context (Structure (ExtRec1 order (NEM.union partial1 partial2) ext))
   where
     loop _   Tip = return 0

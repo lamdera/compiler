@@ -49,11 +49,11 @@ data Artifacts =
 
 
 {- The original compile function for reference. `maybePath` parameter added by Lamdera. -}
-compile :: Maybe FilePath -> Mode.Mode -> Map.Map Module.Name I.Interface -> Src.Module -> IO (Either E.Errors Artifacts)
-compile maybePath mode ifaces modul =
-  Lamdera.alternativeImplementationWhen Lamdera.isWireEnabled_ (compile_ maybePath mode ifaces modul) $
+compile :: Maybe FilePath -> Mode.Mode -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> IO (Either E.Errors Artifacts)
+compile maybePath mode ifaces expected modul =
+  Lamdera.alternativeImplementationWhen Lamdera.isWireEnabled_ (compile_ maybePath mode ifaces expected modul) $
   run $
-  do  can         <- canonicalize mode ifaces modul
+  do  can         <- canonicalize mode ifaces expected modul
       (iface,tpd) <- typeCheck modul can
       ()          <- nitpick tpd
       objects     <- optimize modul iface tpd
@@ -64,10 +64,10 @@ compile maybePath mode ifaces modul =
 -- PHASES
 
 
-canonicalize :: Mode.Mode -> Map.Map Module.Name I.Interface -> Src.Module -> Task Can.Module
-canonicalize mode ifaces modul =
+canonicalize :: Mode.Mode -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> Task Can.Module
+canonicalize mode ifaces expected modul =
   Task $ \ok err ->
-    case Canonicalize.canonicalize mode ifaces modul of
+    case Canonicalize.canonicalize mode ifaces expected modul of
       Canonicalize.Result k ->
         k []
           (\_ a -> ok a)
@@ -154,8 +154,8 @@ instance Monad Task where
 -- @LAMDERA
 
 
-compile_ :: Maybe FilePath -> Mode.Mode -> Map.Map Module.Name I.Interface -> Src.Module -> IO (Either E.Errors Artifacts)
-compile_ maybePath mode ifaces modul =
+compile_ :: Maybe FilePath -> Mode.Mode -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> IO (Either E.Errors Artifacts)
+compile_ maybePath mode ifaces expected modul =
   run $
   do  let pkg = Mode.toPackage mode
       -- Inject stub definitions for wire functions, so the canonicalize phase can run
@@ -166,7 +166,7 @@ compile_ maybePath mode ifaces modul =
       -- @LAMDERA opt-in timing, see Lamdera.Perf
       let perf :: String -> Task a -> Task a
           perf label = perfTask (Module.toChars (Src.getName (Src._header modul)) ++ "\t" ++ label)
-      canonical0 <- perf "canonicalize" $ canonicalize mode ifaces modul_
+      canonical0 <- perf "canonicalize" $ canonicalize mode ifaces expected modul_
 
       -- Add Canonical Wire gens, i.e. the `w3_[en|de]code_TYPENAME` functions
       (canonical2, generated) <- perf "wire3_generate" $

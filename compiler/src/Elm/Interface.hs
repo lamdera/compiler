@@ -184,6 +184,9 @@ dealias args (Aliased aliased) =
     -- TExtRec case found the same record every time and never stopped, so building docs (and
     -- every package depending on such a package) used memory until the machine ran out.
     -- Type.Type.termToType's goExtRec does the same thing correctly.
+    -- (0.19.4 final fixes the TExtRec case the same way upstream, 7043af45, but its TAlias
+    -- case still maps `go` over the alias's arguments, which are substituted already; we
+    -- keep `dealias xs t`.)
     extend fields tipe =
       case tipe of
         TEmpty            -> TRecord fields
@@ -697,12 +700,15 @@ intern tipe =
       node KEmpty
 
     -- @LAMDERA F.withOrder: keyed by the order that is written (see F.withOrder)
+    -- (F.withOrder is gone with the 0.19.4 merge: upstream's eOrder writes an unordered
+    -- Fields as unordered, so the order in memory is the order that is written. See the
+    -- note above AST.Prim.Fields.dOrder.)
     TRecord fs ->
-      do  fs_ <- F.traverse intern (F.withOrder fs)
+      do  fs_ <- F.traverse intern fs
           node (KRecord fs_)
 
     TExtRec fs i ->
-      do  fs_ <- F.traverse intern (F.withOrder fs)
+      do  fs_ <- F.traverse intern fs
           node (KExtRec fs_ i)
 
 

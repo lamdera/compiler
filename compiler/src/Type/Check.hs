@@ -1,4 +1,6 @@
-{-# LANGUAGE BangPatterns, MagicHash, Rank2Types, TemplateHaskell, UnboxedTuples #-}
+{-# LANGUAGE BangPatterns, MagicHash, QuasiQuotes, Rank2Types, TemplateHaskell,
+UnboxedTuples
+#-}
 module Type.Check
   ( Outcome(..)
   , check
@@ -8,20 +10,27 @@ module Type.Check
 
 import Data.Foldable (foldrM)
 import qualified Data.Dups as Dups
+import qualified Data.List as List
 import qualified Data.Map as Map
 import qualified Data.Map.Utils as Map
 import qualified Data.Map.Merge.Strict as Map
 import qualified Data.NonEmptyList as NE
+import qualified Data.NonEmptyMap as NEM
 import qualified Data.OneOrMore as OOM
 
+import qualified Array as A
 import qualified Graph
+import qualified String as S
 
 import qualified AST.Source as Src
 import qualified AST.Canonical as Can
 import qualified AST.Typed as Tpd
 import qualified AST.Prim.Name as N
 import qualified AST.Prim.Operator as Op
+import qualified AST.Prim.TypeIndex as T
+import qualified AST.Prim.TypeMask as M
 import qualified AST.Prim.TypeName as T
+import qualified AST.Prim.TypeVar as T
 import qualified Elm.Interface as I
 import qualified Elm.ModuleName as ModuleName
 import qualified Reporting.Annotation as A
@@ -64,7 +73,7 @@ check modul@(Can.Module home exports0 docs decls types binops style) =
         Right inferred ->
           run Ok BadNitpick $
             do  exports <- checkExports exports0
-                iface   <- toInterface inferred home exports decls types binops style -- @LAMDERA style, for the ports
+                iface   <- toInterface inferred home exports decls types binops style -- @LAMDERA style, for the ports (upstream passes it too since 0.19.4 final, 411df7ec)
                 return (iface, Tpd.Module home exports docs decls types binops style)
 
 
@@ -98,11 +107,12 @@ checkExports exports =
 
 
 toInterface :: InferredTypes -> ModuleName.Canonical -> Tpd.Exports -> Can.Decls -> Map.Map T.Name Can.TypeDecl -> Map.Map Op.Name Can.Binop -> Can.Style -> Result I.Interface
-toInterface inferred (ModuleName.Canonical pkg _) exports (Can.Decls (Graph.Sorted decls)) types binops style =
-  do  declValues <- io $ Map.unions <$> traverse (toIValue inferred) decls
-      -- @LAMDERA the ports are values too. 0.19.4-beta left them out, so a port module
-      -- could not expose its ports ("UNKNOWN EXPORT ... cannot find its definition").
-      let values = Map.union declValues (portValues style)
+toInterface inferred home@(ModuleName.Canonical pkg _) exports (Can.Decls (Graph.Sorted decls)) types binops style =
+  -- @LAMDERA the ports are values too. 0.19.4-beta left them out, so a port module
+  -- could not expose its ports ("UNKNOWN EXPORT ... cannot find its definition").
+  -- (0.19.4 final puts them in upstream, 411df7ec, with an effect module's command and
+  -- subscription too: toIStyle. Lamdera's own portValues is gone.)
+  do  values <- io $ List.foldr Map.union (toIStyle home style) <$> traverse (toIValue inferred) decls
       case exports of
         Tpd.ExportEverything _ ->
           do  let ts = Map.map  toITypeDecl      types
@@ -121,22 +131,7 @@ toInterface inferred (ModuleName.Canonical pkg _) exports (Can.Decls (Graph.Sort
 
 
 -- @LAMDERA the annotations of a module's ports, see toInterface
-portValues :: Can.Style -> Map.Map N.Name I.Annotation
-portValues style =
-  case style of
-    Can.Normal ->
-      Map.empty
-
-    Can.Ports ports ->
-      Map.map toPortAnnotation ports
-
-    Can.Effect _ _ _ _ ->
-      Map.empty
-  where
-    toPortAnnotation port_ =
-      case port_ of
-        Can.Incoming freeVars _ func -> I.Forall freeVars func
-        Can.Outgoing freeVars _ func -> I.Forall freeVars func
+-- (portValues was here; 0.19.4 final's toIStyle below does it.)
 
 
 toIValue :: InferredTypes -> Can.Decl -> IO (Map.Map N.Name I.Annotation)
@@ -169,6 +164,34 @@ toIBinop values (Can.Binop_ name assoc prec) =
     !anno = $(Map.require 'toIBinop) name values N.toChars
   in
   I.Binop name anno assoc prec
+
+
+toIStyle :: ModuleName.Canonical -> Can.Style -> Map.Map N.Name I.Annotation
+toIStyle home style =
+  case style of
+    Can.Normal         -> Map.empty
+    Can.Ports ports    -> NEM.toDict (NEM.map go ports)
+    Can.Effect _ _ _ m ->
+      case m of
+        Can.Cmd c   -> Map.singleton [N.ascii|command|] (cmd c)
+        Can.Sub   s -> Map.singleton [N.ascii|subscription|] (sub s)
+        Can.Fx  c s -> Map.insert [N.ascii|command|] (cmd c) $ Map.singleton [N.ascii|subscription|] (sub s)
+  where
+    go p =
+      case p of
+        Can.Incoming xs _ t -> I.Forall xs t
+        Can.Outgoing xs _ t -> I.Forall xs t
+
+    cmd c = effect c ModuleName.platform_cmd T.cmd M.cmd
+    sub s = effect s ModuleName.platform_sub T.sub M.sub
+
+    effect (Can.EType name mask) h n m =
+      let
+        msg = T.varFromString [S.ascii|msg|]
+        msgVar = I.TVar (T.Index 0)
+      in
+      I.Forall (A.from1 msg) $
+        I.TLambda (I.TType home name mask (A.from1 msgVar)) (I.TType h n m (A.from1 msgVar)) []
 
 
 

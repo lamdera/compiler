@@ -52,6 +52,7 @@ module Reporting.Doc
 import Prelude hiding (cycle)
 import qualified Data.List as List
 import Data.Monoid ((<>))
+import qualified Data.List.Utils as List
 import qualified System.Console.ANSI.Types as Ansi
 import System.IO (Handle)
 import qualified Text.PrettyPrint.ANSI.Leijen as P
@@ -122,20 +123,23 @@ reflow paragraph =
   P.fillSep (map P.text (words paragraph))
 
 
-commaSep :: P.Doc -> (a -> P.Doc) -> [a] -> [P.Doc]
-commaSep conjunction addStyle names =
+commaSep :: P.Doc -> (a -> P.Doc) -> a -> [a] -> [P.Doc]
+commaSep conjunction addStyle name names =
   case names of
-    [name] ->
+    [] ->
       [ addStyle name ]
 
-    [name1,name2] ->
-      [ addStyle name1, conjunction, addStyle name2 ]
+    [otherName] ->
+      [ addStyle name, conjunction, addStyle otherName ]
 
-    _ ->
-      map (\name -> addStyle name <> ",") (init names)
+    a:b:cs ->
+      map (\x -> addStyle x <> ",") (name : a : List.init1 b cs)
       ++
       [ conjunction
-      , last_ (map addStyle names) (P.text "[empty names list!]") -- @LAMDERA was addStyle (last_ names ...), commaSep is polymorphic in 0.19.4
+      -- @LAMDERA was last_ (map addStyle names) (P.text "[empty names list!]") on 0.19.4-beta
+      -- (and addStyle (last_ names ...) before it): commaSep is polymorphic in 0.19.4, and
+      -- 0.19.4 final takes a non-empty list (name, names), so upstream's last1 cannot fail.
+      , addStyle (List.last1 b cs)
       ]
 
 

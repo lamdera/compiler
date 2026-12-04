@@ -130,6 +130,13 @@ optAlias home name (I.Alias _ _ (I.Aliased tipe)) yesRecord noRecord =
       in
       yesRecord (Map.singleton k v) (toOnes fields)
 
+    I.TEmpty -> -- TODO remove EMPTY_CONSTRUCTOR
+      let
+        k = Opt.Global home (T.nameToName name)
+        v = Opt.Define Opt.Empty Set.empty
+      in
+      yesRecord (Map.singleton k v) Map.empty
+
     _ ->
       noRecord
   where
@@ -152,7 +159,7 @@ optEffects home effects =
       Locals Map.empty Map.empty
 
     Can.Ports ports ->
-      Map.foldrWithKey add (Locals Map.empty Map.empty) ports
+      NEM.foldrWithKey add (Locals Map.empty Map.empty) ports
 
     Can.Effect _ _ _ manager ->
       let
@@ -305,8 +312,9 @@ optRecDefs home def defs (Opt.LocalGraph main nodes fieldCounts) =
     -- alone, so the first definition of a recursive group was never optimized: a
     -- self-recursive top-level function (a group of one) had no code at all, and the
     -- JS called an undefined $author$project$Main$naiveMapHelper.
+    -- (0.19.4 final fixes it the same way upstream, cb53f058; this is upstream's line.)
     (deps, fields, State values funcs) =
-      Names.run $ foldlM (addRecDef cycle) (State [] []) (def : defs)
+      Names.run $ foldlM (addRecDef cycle) (State [] []) (def:defs)
   in
   Opt.LocalGraph
     main

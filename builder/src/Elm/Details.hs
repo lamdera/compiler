@@ -835,7 +835,7 @@ data Result
 
 
 compile :: Pkg.Name -> MVar (Map.Map Module.Name (Fork.SafeMVar (Maybe Result))) -> Module.Name -> Status -> IO (Maybe Result)
-compile pkg mvar _ status =
+compile pkg mvar name status =
   case status of
     SLocal docsStatus deps modul ->
       do  resultsDict <- readMVar mvar
@@ -845,7 +845,7 @@ compile pkg mvar _ status =
               return Nothing
 
             Just results ->
-              do  result <- Compile.compile Nothing (Mode.Package pkg) (Map.mapMaybe getInterface results) modul -- @LAMDERA maybePath
+              do  result <- Compile.compile Nothing (Mode.Package pkg) (Map.mapMaybe getInterface results) name modul -- @LAMDERA maybePath
                   case result of
                     Left _ ->
                       return Nothing

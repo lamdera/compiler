@@ -59,7 +59,7 @@ loadSingleArtifacts path = do
   result <- Parse.fromByteString Mode.Application source
   case result of
     Right modul -> do
-      compiled <- Compile.compile Nothing Mode.Application ifaces modul
+      compiled <- Compile.compile Nothing Mode.Application ifaces (Src.getName (Src._header modul)) modul
       case compiled of
         Right artifacts ->
           pure artifacts

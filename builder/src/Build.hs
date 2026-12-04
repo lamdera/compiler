@@ -387,7 +387,7 @@ checkModule writer env@(Env _ _ stuff mode _ _ _ _) foreigns resultsMVar sched n
               do  source <- MemoryCache.sourceReadFor stuff path
                   result <- Lamdera.Perf.record (Module.toChars name ++ "\tparse") $ MemoryCache.sourceParseFor stuff path time $ Parse.fromByteString mode source
                   case result of
-                    Right modul -> compile writer env (DocsNeed False) local source ifaces modul
+                    Right modul -> compile writer env (DocsNeed False) local source ifaces name modul
                     Left err ->
                       return $ RProblem $
                         Error.Module name path time source (Error.BadSyntax err)
@@ -416,13 +416,13 @@ checkModule writer env@(Env _ _ stuff mode _ _ _ _) foreigns resultsMVar sched n
           depsStatus <- Lamdera.Perf.record (Module.toChars name ++ "\tdeps_wait") $ checkDeps stuff results deps lastCompile
           case depsStatus of
             DepsChange ifaces ->
-              slot $ compile writer env docsNeed local source ifaces modul
+              slot $ compile writer env docsNeed local source ifaces name modul
 
             DepsSame same cached ->
               do  maybeLoaded <- loadInterfaces stuff same cached
                   case maybeLoaded of
                     Nothing     -> return RBlocked
-                    Just ifaces -> slot $ compile writer env docsNeed local source ifaces modul
+                    Just ifaces -> slot $ compile writer env docsNeed local source ifaces name modul
 
             DepsBlock ->
               return RBlocked
@@ -757,16 +757,15 @@ checkInside name p1 status =
 -- COMPILE MODULE
 
 
-compile :: File.Writer R.PROJECT -> Env -> DocsNeed -> Details.Local -> B.ByteString -> Map.Map Module.Name I.Interface -> Src.Module -> IO Result
-compile writer (Env key root stuff mode _ buildID _ _) docsNeed (Details.Local path time deps main lastChange _) source ifaces modul@(Src.Module header _ _ _ _) =
+compile :: File.Writer R.PROJECT -> Env -> DocsNeed -> Details.Local -> B.ByteString -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> IO Result
+compile writer (Env key root stuff mode _ buildID _ _) docsNeed (Details.Local path time deps main lastChange _) source ifaces name modul =
   let
-    name = Src.getName header
     -- @LAMDERA opt-in timing, see Lamdera.Perf
     perf :: String -> IO a -> IO a
     perf label = Lamdera.Perf.record (Module.toChars name ++ "\t" ++ label)
   in
   perf "module" $
-  do  result <- Compile.compile (Just (FP.makeRelative (R.toFilePath root) path)) mode ifaces modul
+  do  result <- Compile.compile (Just (FP.makeRelative (R.toFilePath root) path)) mode ifaces name modul
       case result of
         Right (Compile.Artifacts tpd iface objects) ->
           do  docResult <- makeDocs docsNeed tpd
@@ -1011,7 +1010,7 @@ fromRepl writer root stuff details source =
 
 
 finalizeReplArtifacts :: Env -> B.ByteString -> Src.Module -> DepsStatus -> ResultDict -> Map.Map Module.Name Result -> IO (Either Exit.Repl ReplArtifacts)
-finalizeReplArtifacts env@(Env _ root stuff mode _ _ _ _) source modul@(Src.Module _ _ imports _ _) depsStatus resultMVars results =
+finalizeReplArtifacts env@(Env _ root stuff mode _ _ _ _) source modul@(Src.Module headers _ imports _ _) depsStatus resultMVars results =
   case depsStatus of
     DepsChange ifaces ->
       compileInput ifaces
@@ -1033,7 +1032,7 @@ finalizeReplArtifacts env@(Env _ root stuff mode _ _ _ _) source modul@(Src.Modu
 
   where
     compileInput ifaces =
-      do  result <- Compile.compile Nothing mode ifaces modul -- @LAMDERA maybePath
+      do  result <- Compile.compile Nothing mode ifaces (Src.getName headers) modul -- @LAMDERA maybePath
           case result of
             Right (Compile.Artifacts tpd iface objs) ->
               let
@@ -1268,7 +1267,7 @@ checkRoot env@(Env _ _ stuff _ _ _ _ _) results rootStatus =
 compileOutside :: Env -> Details.Local -> B.ByteString -> Map.Map Module.Name I.Interface -> Src.Module -> IO RootResult
 compileOutside (Env key root _ mode _ _ _ _) (Details.Local path time _ _ _ _) source ifaces modul@(Src.Module header _ _ _ _) =
   do  let name = Src.getName header
-      result <- Compile.compile (Just (FP.makeRelative (R.toFilePath root) path)) mode ifaces modul -- @LAMDERA maybePath
+      result <- Compile.compile (Just (FP.makeRelative (R.toFilePath root) path)) mode ifaces name modul -- @LAMDERA maybePath
       case result of
         Right (Compile.Artifacts _ iface objs) ->
           do  Reporting.report key Reporting.BDone

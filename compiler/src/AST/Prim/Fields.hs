@@ -38,7 +38,6 @@ module AST.Prim.Fields
   --
   , encode
   , decode
-  , withOrder -- @LAMDERA
   )
   where
 
@@ -380,68 +379,41 @@ eOrder o dict
   -- order bytes, but dOrder always reads one per field, so upstream wrote interfaces it
   -- could not read back ("Corrupt File ... Error when expecting: Type" on i.dat). Write
   -- the order flattening it gives instead, the key order, so it reads back as that.
-  | isTrue# (sizeofByteArray# o /=# expectedLen) = identityOrder num
-  | num <= 0x100   = E.bytes     o
-  | num <= 0x10000 = E.words16LE o
-  | otherwise      = E.words32LE o
+  --
+  -- (0.19.4 final fixes it upstream, eb8ac039, by writing a tag first: 0 for unordered
+  -- fields and nothing after it, 1 and then the order. That is the code below, and it
+  -- keeps a Fields unordered across an interface, so Lamdera's own fix, writing the key
+  -- order for it (identityOrder), is gone. The .elmi format is upstream's again.)
+  | empty          = E.u8# 0#Word8
+  | num <= 0x100   = E.u8# 1#Word8 <> E.bytes     o
+  | num <= 0x10000 = E.u8# 1#Word8 <> E.words16LE o
+  | otherwise      = E.u8# 1#Word8 <> E.words32LE o
   where
+    empty = isTrue# (sizeofByteArray# o ==# 0#)
     num = NEM.size dict
-    !(I# n#) = num
-    expectedLen
-      | num <= 0x100   =       n#
-      | num <= 0x10000 = 2# *# n#
-      | otherwise      = 4# *# n#
 
 
--- @LAMDERA The same fields with the order eOrder writes for them: an unordered Fields
--- gets the key order (0, 1, ...), which is how it is written and so how it reads back.
--- Elm.Interface interns record types by equality, which compares the order bytes, so
--- without this an unordered record and the same record with the key order written out
--- were two type table entries that read back as one, and re-encoding an interface
--- read from disk gave a smaller table than the compiler wrote.
-withOrder :: Fields a -> Fields a
-withOrder fields@(Fields order dict) =
-  if isTrue# (sizeofByteArray# order ==# len)
-  then fields
-  else
-    runST $ ST $ \s0 ->
-      case newByteArray# len s0 of { (# s1, mba #) ->
-      case fill mba 0# s1 of { s2 ->
-      case unsafeFreezeByteArray# mba s2 of { (# s3, ba #) ->
-        (# s3, Fields ba dict #)
-      }}}
-  where
-    !(I# num) = NEM.size dict
-
-    len
-      | isTrue# (num <=# 0x100#  ) =       num
-      | isTrue# (num <=# 0x10000#) = 2# *# num
-      | otherwise                  = 4# *# num
-
-    fill mba i s =
-      if isTrue# (i >=# num) then s else
-        case write mba i s of
-          s1 -> fill mba (i +# 1#) s1
-
-    write mba i s
-      | isTrue# (num <=# 0x100#  ) = writeWord8Array#  mba i (wordToWord8#  (int2Word# i)) s
-      | isTrue# (num <=# 0x10000#) = writeWord16Array# mba i (wordToWord16# (int2Word# i)) s
-      | otherwise                  = writeWord32Array# mba i (wordToWord32# (int2Word# i)) s
-
-
--- @LAMDERA 0, 1, ... in the width eOrder uses for this many fields
-identityOrder :: Int -> E.Builder
-identityOrder num
-  | num <= 0x100   = mconcat [ E.u8  (fromIntegral i) | i <- [0 .. num - 1] ]
-  | num <= 0x10000 = mconcat [ E.u16 (fromIntegral i) | i <- [0 .. num - 1] ]
-  | otherwise      = mconcat [ E.u32 (fromIntegral i) | i <- [0 .. num - 1] ]
+-- @LAMDERA (was withOrder, removed with the 0.19.4 merge:) The same fields with the order
+-- eOrder writes for them: an unordered Fields gets the key order (0, 1, ...), which is how
+-- it is written and so how it reads back. Elm.Interface interns record types by equality,
+-- which compares the order bytes, so without this an unordered record and the same record
+-- with the key order written out were two type table entries that read back as one, and
+-- re-encoding an interface read from disk gave a smaller table than the compiler wrote.
+--
+-- With upstream's tagged order (eOrder above) an unordered Fields is written as unordered
+-- and reads back unordered, so equality and what is written agree again, and Elm.Interface
+-- interns records as they are.
 
 
 dOrder :: NEM.Map N.Name a -> D.Decoder (Fields a)
-dOrder dict
-  | isTrue# (num <=# 0x100#  ) = D.bytes#    (\o -> Fields o dict) num
-  | isTrue# (num <=# 0x10000#) = D.words16LE (\o -> Fields o dict) num
-  | otherwise                  = D.words32LE (\o -> Fields o dict) num
+dOrder dict =
+  do  tag <- D.u8
+      case tag of
+        0 -> pure (Fields unordered# dict)
+        _
+          | isTrue# (num <=# 0x100#  ) -> D.bytes#    (\o -> Fields o dict) num
+          | isTrue# (num <=# 0x10000#) -> D.words16LE (\o -> Fields o dict) num
+          | otherwise                  -> D.words32LE (\o -> Fields o dict) num
   where
     !(I# num) = NEM.size dict
-
+    !(Order unordered#) = unordered

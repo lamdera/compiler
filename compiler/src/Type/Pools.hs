@@ -103,7 +103,7 @@ growIfNeeded (Rank (I# i)) pools@(Pools ma) =
 {-| @LAMDERA 0.19.4-beta returned the bit length of i (4 for 8) rather than the next
 power of two (16), so growIfNeeded copied len elements into a smaller array and type
 checking deeply nested lets (20 of them) crashed (segfault or bus error). Reported upstream
-by someone else, with this fix.
+by someone else, with this fix. (0.19.4 final has it upstream, 763af4e8.)
 -}
 nearestSquare :: Int# -> Int#
 nearestSquare i =
