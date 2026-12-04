@@ -318,6 +318,14 @@ toRegistry variable0 =
 -- NAME STATE
 
 
+-- @LAMDERA the counters are machine words, not bytes. With a Word8 per counter the 257th
+-- unnamed variable of one kind wrapped back to 0, and toRegistry's `go` then asks for
+-- the next name forever, as every name it can make (a .. z, a1 .. ) is taken: a type
+-- with more than 256 unnamed `a`-like variables never finished type checking (an
+-- unannotated function of 257 arguments; Lamdera's generated Wire3 decoders reach 510).
+-- The official 0.19.4 binary hangs the same way.
+
+
 data NameState =
   NameState (MutableByteArray# RealWorld)
 
@@ -325,18 +333,20 @@ data NameState =
 initState :: Int# -> IO NameState
 initState len =
   IO $ \s0 ->
-    case newByteArray# len           s0 of { (# s1, mba #) ->
-    case setByteArray# mba 0# len 0# s1 of {    s2         ->
+    case newByteArray# bytes           s0 of { (# s1, mba #) ->
+    case setByteArray# mba 0# bytes 0# s1 of {    s2         ->
       (# s2, NameState mba #)
     }}
+  where
+    bytes = len *# 8#
 
 
 incrState :: Int# -> NameState -> (Int -> a) -> IO a
 incrState offset (NameState mba) mk =
   IO $ \s0 ->
-    case readWord8Array#  mba offset                        s0 of { (# s1, w #) ->
-    case writeWord8Array# mba offset (plusWord8# w 1#Word8) s1 of {    s2       ->
-      (# s2, mk (I# (word2Int# (word8ToWord# w))) #)
+    case readWordArray#  mba offset                  s0 of { (# s1, w #) ->
+    case writeWordArray# mba offset (plusWord# w 1##) s1 of {    s2       ->
+      (# s2, mk (I# (word2Int# w)) #)
     }}
 
 

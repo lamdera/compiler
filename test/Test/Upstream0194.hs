@@ -167,6 +167,26 @@ suite =
             |])
           ]
 
+    , -- @LAMDERA in the 0.19.4 release too (not in 0.19.4-beta), not reported upstream yet
+      scope "more than 256 unnamed type variables of one kind" $
+        withProject "many-type-variables"
+          [ ("src/Main.elm", T.unlines
+              [ "module Main exposing (many)"
+              , ""
+              , ""
+              , "many " <> T.unwords [ "x" <> T.pack (show i) | i <- [1 .. 300 :: Int] ] <> " ="
+              , "    ()"
+              ])
+          ] $ \project -> do
+            -- with a time limit: the bug is a type check that never finishes
+            actual <- catchOutput $ do
+              result <- Timeout.timeout (60 * 1000000) $ Lamdera.Compile.makeDev project ["src/Main.elm"]
+              case result of
+                Nothing -> putStrLn "TIMED OUT: lamdera make ran for over a minute"
+                Just () -> pure ()
+            expectTextDoesNotContain actual "TIMED OUT"
+            expectTextContains actual "Success!"
+
     , -- 06, not reported upstream yet
       scope "unannotated mutually recursive functions" $
         compiles "mutual-recursion"
