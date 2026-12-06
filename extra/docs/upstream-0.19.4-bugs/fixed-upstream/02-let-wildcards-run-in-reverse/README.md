@@ -1,4 +1,4 @@
-# `_ =` let bindings run in reverse order
+# `_ =` let bindings run in reverse order (fixed upstream in eb43ab64)
 
 Still in the 0.19.4 release, as in 0.19.4-beta (where we wrote it up as beta bug 11). The
 `_ = ...` bindings of a `let` (and other destructures: tuples, records) run last first. Up to
@@ -49,7 +49,7 @@ node -e "require('./main.js').Elm.Main.init()"
 |----------|--------|
 | official 0.19.4 | `c: "end"`, `b: "second"`, `a: "start"`, `x: "named"` |
 | official 0.19.3 | `a: "start"`, `b: "second"`, `c: "end"`, `x: "named"` |
-| Lamdera 1.6 (with the fix) | `a: "start"`, `b: "second"`, `c: "end"`, `x: "named"` |
+| Lamdera 1.6 | `a: "start"`, `b: "second"`, `c: "end"`, `x: "named"` |
 
 The beta tester's case shows it too:
 
@@ -62,8 +62,8 @@ main =
     Html.text "done"
 ```
 
-Official 0.19.4 crashes with the TODO and never prints `before: ()`. Lamdera 1.6 prints it,
-then crashes.
+Official 0.19.4 crashes with the TODO and never prints `before: ()`. Lamdera 1.6 (and
+upstream `main` since eb43ab64) prints it, then crashes.
 
 ## Cause & fix
 
@@ -74,7 +74,8 @@ nodes with no edges between them in reverse index order, so `$2` comes before `$
 `$0`. In 0.19.3 every `_` destructure got the same name from `fromManyNames []`, and the
 stable sort kept them in order.
 
-Fix (Lamdera 7a307abf): number the destructures last to first, starting `toNodes`'s counter
+Lamdera's first fix (7a307abf, dropped in 9ec9f87b for upstream's, see below): number the
+destructures last to first, starting `toNodes`'s counter
 at the number of destructures minus one and counting down. All destructures, `_`, tuples and
 records alike, then run in source order among themselves. Where they fall among named
 definitions still depends on the names, as it does in every version.
@@ -82,11 +83,27 @@ definitions still depends on the names, as it does in every version.
 Test: Test.Upstream0194 "let destructures run in source order", and the two elm-test-suite
 tests above.
 
-## Upstream since the release
+## Fixed upstream: no report needed
 
-`main` has eb43ab64 "preserve order of unnamed bindings" (2026-12-03), which changes
-`chompLetDefs` in `compiler/src/Parse/Expression.hs` to return the definitions without
-`reverse` (line 498 at the tag). That looks like Evan's own fix for this, made where the
-definitions are parsed instead. Lamdera has not merged it. Before merging it: check the SSCCE
-above with both changes in, since together they could reverse the order twice; if upstream's
-alone gives source order, drop ours (7a307abf) as the other upstream-fixed entries were.
+Upstream `main` fixed it on 2026-12-03 with eb43ab64 "preserve order of unnamed bindings",
+after the 0.19.4 tag: `chompLetDefs` in `compiler/src/Parse/Expression.hs` returns the
+definitions without `reverse` (line 498 at the tag), so `toNodes` gets them last first and
+the first destructure gets the highest name. Lamdera merged upstream `main` at 3cf03584
+(9d2b48d3), which includes it, and dropped its own fix in 9ec9f87b, since the two together
+reverse the order twice.
+
+`src/Matrix.elm` (`elm make src/Matrix.elm`, then run it as above; each line is labelled)
+has the SSCCE above plus `_` mixed with named, tuple and record
+bindings, twelve `_` bindings, destructures only, nested lets in a binding and in the body,
+and a let in a lambda. It was built five ways. The `_` cases:
+
+| Compiler | Prints |
+|----------|--------|
+| official 0.19.3 | a, b, c, x |
+| official 0.19.4 | c, b, a, x |
+| our fix alone (7a307abf) | a, b, c, x |
+| upstream's fix alone (eb43ab64) | a, b, c, x |
+| both fixes | c, b, a, x |
+
+Upstream's alone and ours alone gave the same order in every case, so upstream's fix
+covers ours; both together give official 0.19.4's order again.

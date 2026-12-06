@@ -11,12 +11,18 @@ binary.
 The full list of where Lamdera differs from upstream is
 [../upstream-divergence.md](../upstream-divergence.md).
 
+## Still to report
+
 | # | Bug | How serious | Official 0.19.4 | 0.19.3 | Lamdera 1.6 | Our fix |
 |---|-----|-------------|-----------------|--------|-------------|---------|
 | [01](01-more-than-256-type-variables-hangs/) | A type with more than 256 unnamed type variables of one kind never finishes type checking | Medium: the compiler hangs on valid code | Hangs | Compiles | Compiles | f352f616 |
-| [02](02-let-wildcards-run-in-reverse/) | `_ =` let bindings run in reverse order, so `Debug.log` lines in a `let` print backwards | Low: the order is unspecified, but 0.19.1 to 0.19.3 used source order | Reverse | Source order | Source order | 7a307abf |
 
-Upstream status, 2026-12-06: `main` has eb43ab64 "preserve order of unnamed bindings"
-(after 58d72255, the last commit Lamdera has merged), which looks like Evan's own fix for
-02, made in the parser instead. See 02 before merging it: with our fix as well, the order
-could be reversed twice. Nothing upstream touches 01.
+## Fixed upstream since the release, no report needed
+
+| # | Bug | Upstream's fix | What we did |
+|---|-----|----------------|-------------|
+| [02](fixed-upstream/02-let-wildcards-run-in-reverse/) | `_ =` let bindings run in reverse order, so `Debug.log` lines in a `let` print backwards | eb43ab64 on `main` (2026-12-03), in the parser | Merged it (9d2b48d3) and dropped ours, 7a307abf's part in `toNodes` (9ec9f87b): the two together reverse the order twice |
+
+Upstream status, 2026-12-06: Lamdera has merged upstream `main` at 3cf03584 (9d2b48d3).
+Nothing upstream touches 01: `main`'s `Type/Type.hs` still counts names in a byte
+(`plusWord8#` in `incrState`).
