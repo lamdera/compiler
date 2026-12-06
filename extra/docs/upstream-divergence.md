@@ -16,6 +16,14 @@ and for those we dropped our fix and took upstream's code: see "Fixed upstream i
 `main` has one more commit, 58d72255 (TOO MANY ARGS said "got 3" for four arguments),
 which is not in the tag or in the released binaries, and not merged.
 
+Upstream as of 2026-12-06: `main` up to 58d72255 is merged too (9a9d9084), to match the
+binaries Evan re-cuts with it. Not merged: main's eb43ab64 ("preserve order of unnamed
+bindings", see the let destructures entry), f03c6515 and 3cf03584.
+
+The 0.19.4 bugs below that we fix and upstream doesn't know about are written up ready to
+report, each with an SSCCE, official vs our behaviour, cause and fix, in
+[upstream-0.19.4-bugs/](upstream-0.19.4-bugs/README.md).
+
 
 ## At each upstream release
 
@@ -38,10 +46,10 @@ elm-0.19.x` for the release, once it is on npm, to see where we differ from it),
 
 | Bug | Our commit | Upstream knows | Test case |
 |-----|------------|----------------|-----------|
-| `_ = ...` let bindings run in reverse source order, so `Debug.log` lines in a let print bottom to top (`toNodes` numbers destructures first to last, and `Graph.toSCC` emits unconnected nodes highest name first). We number them last to first, so destructures (`_`, tuples, records) run in source order among themselves, as `_` ones did up to 0.19.3 | see `Canonicalize/Expression.hs` | Reported by beta testers against the 0.19.4 binaries (a `Debug.log` before a crash in a let no longer prints) | let destructures run in source order; and elm-test-suite's elm/DebugLogOrderingTest |
+| `_ = ...` let bindings run in reverse source order, so `Debug.log` lines in a let print bottom to top (`toNodes` numbers destructures first to last, and `Graph.toSCC` emits unconnected nodes highest name first). We number them last to first, so destructures (`_`, tuples, records) run in source order among themselves, as `_` ones did up to 0.19.3 | 7a307abf, see `Canonicalize/Expression.hs` | Reported by beta testers against the 0.19.4 binaries (a `Debug.log` before a crash in a let no longer prints). Not reported by us: written up in [upstream-0.19.4-bugs/02](upstream-0.19.4-bugs/02-let-wildcards-run-in-reverse/README.md). Upstream main's eb43ab64 (not merged) may fix it in the parser; check for a double reversal before merging it | let destructures run in source order; and elm-test-suite's elm/DebugLogOrderingTest |
 | Docs for an extensible alias given an extensible record (`type alias B a = A { a \| x : Int }`, `A` itself `{ a \| ... }`) never finish and use memory until the machine runs out. Docs are built for every dependency, so any app depending on such a package does too (canceraiddev/elm-form-builder: 73GB). `extend` in `I.dealias` looked an already substituted record's variable up again. We do what `Type.Type`'s `goExtRec` does. 0.19.4 final fixes the `TExtRec` case the same way (7043af45), but still maps over the already substituted arguments of a `TAlias`, so we keep that part | see `Elm/Interface.hs` | Reported by someone else (as a `--docs` hang) | docs for an extensible alias given an extensible record |
 | Type variable indexes past 254 wrap in `.elmi` files: `E.array8` escapes the count but the indexes are written as a bare byte. Plain Elm needs over 255 type variables in one annotation to reach it, Lamdera's generated Wire3 codecs reach 510 | 727dcb9a | Not reported | No test. The commit message describes the case |
-| More than 256 unnamed type variables of one kind (`a`-like, `comparable`-like, ...) in one type: the type check never finishes and memory grows. `toRegistry` counts the names it made per kind in a byte, which wraps at 256, and then asks for the next name forever, as every name it can make is taken. An unannotated function of 257 arguments shows it, and Lamdera's generated Wire3 decoders reach 510. In the official 0.19.4 binary too (not in 0.19.4-beta, whose namer was different). We count in machine words | see `Type/Type.hs` (`initState`) | Not reported | more than 256 unnamed type variables of one kind |
+| More than 256 unnamed type variables of one kind (`a`-like, `comparable`-like, ...) in one type: the type check never finishes and memory grows. `toRegistry` counts the names it made per kind in a byte, which wraps at 256, and then asks for the next name forever, as every name it can make is taken. An unannotated function of 257 arguments shows it, and Lamdera's generated Wire3 decoders reach 510. In the official 0.19.4 binary too (not in 0.19.4-beta, whose namer was different). We count in machine words | f352f616, see `Type/Type.hs` (`initState`) | Not reported: written up in [upstream-0.19.4-bugs/01](upstream-0.19.4-bugs/01-more-than-256-type-variables-hangs/README.md) | more than 256 unnamed type variables of one kind |
 
 
 ## Fixed upstream in 0.19.4
@@ -98,11 +106,10 @@ Fixed by the 0.19.4 merge, checked against the official 0.19.4 binary:
 - BAD TYPE ANNOTATION counts one too many arguments ("3 arguments" for `f x y`).
   (17448892)
 
-Present in the official 0.19.4 binary and in 1.6.0 (reported by beta testers; Evan is on
-them):
+Present in the official 0.19.4 binary (reported by beta testers; Evan is on them):
 
 - TOO MANY ARGS says "got 3" for `Html.div [] [] [] []`, which has four. Fixed on upstream
-  `main` (58d72255, after the tag), not merged.
+  `main` (58d72255, after the tag), merged in 9a9d9084: 1.6 says "got 4".
 - `same : List (WithId record) -> List (WithId record)` applied to a `List (WithId Item)`
   (`type alias WithId r = { r | id : String }`, `Item = { id : String }`) gives TYPE
   MISMATCH "List (WithId {})" vs "List (WithId Item)". 0.19.1 compiles it.
