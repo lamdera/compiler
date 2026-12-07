@@ -687,20 +687,6 @@ data NInfo
   | NDestructVar A.Region N.Name
 
 
-{- @LAMDERA Destructures were numbered last first here (7a307abf), so the first was the
-highest. Graph.toSCC orders nodes by name and emits nodes with no edges between them highest
-first, so with 0.19.4-beta's numbering (first is $0) `_ = Debug.log ...` lines in a let ran
-bottom to top. 0.19.1 to 0.19.3 ran them top to bottom. Numbering them last first made
-destructures run in source order among themselves; where they fall among named definitions
-still depends on the names.
-
-Upstream's eb43ab64 fixes the same thing in the parser instead: Parse.Expression.chompLetDefs
-hands the definitions over last first, so numbering them first to last, as upstream does
-here, gives the first destructure the highest name. Since that merge this is upstream's code
-again. Do not number them last first as well: the two together reverse the order twice, and
-`_` lines print bottom to top again (checked on `_`, tuple and record destructures, nested
-lets and a let in a lambda).
--}
 toNodes :: [Def] -> [Graph.Node N.Name NInfo]
 toNodes defs0 =
     loop 0 defs0 []
