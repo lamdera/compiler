@@ -35,6 +35,51 @@ gitTreeReport() {
     echo "== end of git status"
 }
 
+# @LAMDERA only CI uploads. The sftp below logs in as the github user with CI's own key
+# (GH_USER_SCP_KEY). Run on a dev machine it would try that user with your key, and
+# apps.lamdera.com is common-1, whose fail2ban bans a host for 24h after failed logins.
+# Locally the binary stays in distribution/dist; set UPLOAD_NEXT=true to upload anyway
+# from a machine whose ~/.ssh/id_ed25519 is the github user's key.
+uploadNext() {
+    local bin="$1" name="$2"
+    if [ "$GITHUB_ACTIONS" == "true" ] || [ "$UPLOAD_NEXT" == "true" ]; then
+        echo "put $bin next/$name" | sftp -i ~/.ssh/id_ed25519 -P 22 github@apps.lamdera.com
+    else
+        echo "Not uploading $bin as next/$name: not on CI (UPLOAD_NEXT=true to force)"
+    fi
+}
+
+# @LAMDERA `docker run -it` fails without a terminal ("the input device is not a TTY"),
+# e.g. when a script or an agent runs the build. CI has none and uses --rm -i.
+dockerRunMode() {
+    if [ "$GITHUB_ACTIONS" == "true" ] || [ ! -t 0 ]; then
+        echo "--rm -i"
+    else
+        echo "-it"
+    fi
+}
+
+# @LAMDERA the macOS workflows run on macos-15 because GHC 9.8.4's link step can't read
+# the macOS 26 SDK's .tbd stubs (arm64e.x1). A local Mac with Xcode 26 has that SDK as
+# its default, so point the build at a macOS 15 SDK when one is installed (the Command
+# Line Tools ship several). SDKROOT is honoured by the xcrun cc/ld GHC calls.
+useMacos15Sdk() {
+    [ "$GITHUB_ACTIONS" == "true" ] && return 0
+    [ -n "$SDKROOT" ] && { echo "SDKROOT already set: $SDKROOT"; return 0; }
+    local major sdk
+    major="$(xcrun --show-sdk-version 2>/dev/null | cut -d. -f1)"
+    [ -n "$major" ] && [ "$major" -lt 26 ] && return 0
+    for sdk in /Library/Developer/CommandLineTools/SDKs/MacOSX15.sdk \
+               "$(xcode-select -p)/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.sdk"; do
+        if [ -d "$sdk" ]; then
+            export SDKROOT="$sdk"
+            echo "Default SDK is macOS $major, building against $SDKROOT as CI's macos-15 does"
+            return 0
+        fi
+    done
+    echo "WARNING: default SDK is macOS $major and no MacOSX15.sdk was found; GHC 9.8.4's link may fail"
+}
+
 # After the build: show the stamp, and flag a -dirty one as a GitHub Actions warning.
 checkVersionStamp() {
     local bin="$1" stamp

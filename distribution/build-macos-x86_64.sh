@@ -11,6 +11,11 @@ mkdir -p $dist
 bin=$dist/$buildTag
 scriptDir=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 
+# @LAMDERA on an Apple Silicon Mac, run the whole build under Rosetta, so stack, GHC and
+# the cc/ld/strip it calls are all x86_64 (universal tools otherwise pick arm64).
+if [ "$(uname -m)" == "arm64" ]; then
+  exec arch -x86_64 /bin/bash "${BASH_SOURCE[0]}" "$@"
+fi
 
 
 
@@ -32,12 +37,17 @@ cd "$scriptDir/.."                                        # Move into the projec
 git submodule init && git submodule update
 excludeBuildLeftovers
 gitTreeReport
+useMacos15Sdk                                             # see common.sh
 
-$stack install --local-bin-path $dist
+# @LAMDERA GITHUB_ACTIONS=true makes Lamdera.Repl's TH embed the committed
+# extra/dist/repl-worker.js, as every CI build does. Without it the TH re-minifies the
+# worker with whatever esbuild is on PATH, rewriting that tracked file (a different
+# esbuild version gives different output) and shipping a worker CI never built.
+GITHUB_ACTIONS=true $stack install --local-bin-path $dist
 
 cp $dist/lamdera $bin                                     # Copy built binary to dist
 strip $bin                                                # Strip symbols to reduce binary size (90M -> 56M)
 checkVersionStamp $bin
 file $bin
 ls -alh $bin
-echo "put $bin next/lamdera-next-$os-$arch" | sftp -i ~/.ssh/id_ed25519 -P 22 github@apps.lamdera.com
+uploadNext "$bin" "lamdera-next-$os-$arch"                    # CI only, see common.sh
