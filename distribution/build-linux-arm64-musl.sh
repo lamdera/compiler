@@ -17,7 +17,10 @@ if [ "$GITHUB_ACTIONS" == "true" ]; then
     cacheRoot="$GITHUB_WORKSPACE/user-build-cache/linux-arm64"
     rsyncCompilerPath=""
     dockerHost=""
-elif [ "$LOCAL_DOCKER" == "true" ]; then
+# @LAMDERA an arm64 host (an Apple Silicon Mac's Docker, e.g. OrbStack) builds arm64
+# natively, so it uses its local Docker like LOCAL_DOCKER=true rather than the remote
+# build host below.
+elif [ "$LOCAL_DOCKER" == "true" ] || [ "$(uname -m)" == "arm64" ] || [ "$(uname -m)" == "aarch64" ]; then
     mountRoot="$compilerRoot"
     cacheRoot="$HOME/.docker/user-build-cache/linux-arm64"
     rsyncCompilerPath=""
@@ -64,7 +67,11 @@ build_binary_docker() {
     local groupId="$4"
     local compilerRoot="/root/compiler"
     cd $compilerRoot
-    export GITHUB_ACTIONS=$actions
+    # @LAMDERA always true in here, also for local builds ($actions still says whether we
+    # are on CI, for the chown below): it makes Lamdera.Repl's TH embed the committed
+    # extra/dist/repl-worker.js, as CI does, rather than re-minify it with the image's
+    # esbuild, which rewrites that tracked file and ships a worker CI never built.
+    export GITHUB_ACTIONS=true
 
     cleanup() {
         echo "trap cleanup: build failed with exit code $?"
@@ -149,7 +156,7 @@ docker $dockerHost build --progress=plain \
     -t lamdera-arm64-musl-base:latest \
     -f distribution/docker/ghc-musl-base.dockerfile .
 
-[ "$GITHUB_ACTIONS" == "true" ] && runMode="--rm -i" || runMode="-it"
+runMode="$(dockerRunMode)"                                # see common.sh
 docker $dockerHost run \
     -v "$mountRoot:/root/compiler" \
     -v "$cacheRoot:/root/cache" \
@@ -171,4 +178,4 @@ file "$bin"
 file "$bin" | grep -qE 'statically linked|static-pie linked' || { echo "$bin is not statically linked"; exit 1; }
 checkVersionStamp "$bin"
 ls -alh "$bin"
-echo "put $bin next/lamdera-next-$os-$arch" | sftp -i ~/.ssh/id_ed25519 -P 22 github@apps.lamdera.com
+uploadNext "$bin" "lamdera-next-$os-$arch"                    # CI only, see common.sh

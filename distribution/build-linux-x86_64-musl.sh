@@ -55,7 +55,11 @@ build_binary_docker() {
     local groupId="$4"
     local compilerRoot="/root/compiler"
     cd $compilerRoot
-    export GITHUB_ACTIONS=$actions
+    # @LAMDERA always true in here, also for local builds ($actions still says whether we
+    # are on CI, for the chown below): it makes Lamdera.Repl's TH embed the committed
+    # extra/dist/repl-worker.js, as CI does, rather than re-minify it with the image's
+    # esbuild, which rewrites that tracked file and ships a worker CI never built.
+    export GITHUB_ACTIONS=true
 
     cleanup() {
         echo "trap cleanup: build failed with exit code $?"
@@ -125,7 +129,7 @@ declare -f build_binary_docker
 
 mkdir -p $dist
 
-[ "$GITHUB_ACTIONS" == "true" ] && runMode="--rm -i" || runMode="-it"
+runMode="$(dockerRunMode)"                                # see common.sh
 docker $dockerHost run \
     --platform linux/amd64 \
     -v "$mountRoot:/root/compiler" \
@@ -141,4 +145,4 @@ file "$bin"
 file "$bin" | grep -qE 'statically linked|static-pie linked' || { echo "$bin is not statically linked"; exit 1; }
 checkVersionStamp "$bin"
 ls -alh "$bin"
-echo "put $bin next/lamdera-next-$os-$arch" | sftp -i ~/.ssh/id_ed25519 -P 22 github@apps.lamdera.com
+uploadNext "$bin" "lamdera-next-$os-$arch"                    # CI only, see common.sh
