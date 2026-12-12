@@ -172,12 +172,18 @@ eventTable events =
     )
 
 
-{-| A duration in microseconds, -1 (or none) when it was not timed. -}
+{-| A duration in microseconds, -1 (or none) when it was not timed. A msg the runtime
+wrote before its update (durable msgs, runtime js/eventLog.js) has -2 until the update
+returns, so -2 that stays means the update never finished (the process died in it),
+and -3 that it threw.
+-}
 durationText :: Maybe Int -> T.Text
 durationText usM =
   case usM of
     Nothing -> "-"
     Just us
+      | us == -2 -> "unfinished"
+      | us == -3 -> "crashed"
       | us < 0 -> "-"
       | us < 1000 -> T.pack (show us) <> "us"
       | us < 1000000 -> oneDecimal (fromIntegral us / 1000) <> "ms"

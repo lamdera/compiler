@@ -234,6 +234,8 @@ injections outputType mode =
     //     including async resumes (Http responses, Process.sleep, Time.now, ...).
     //     Outside of those it is restored to what it was before (normally null/undefined).
     //   - insertEvent gets N as its 7th argument.
+    //   - so does lamderaMsgStart as its 6th (durable msgs, runtimes that define it: the
+    //     msg is written before its update, see callUpdate.call below).
     //
     // How: every scheduler process remembers the context it was started in (proc.lc) and
     // every message sent to a process's mailbox remembers the context of its sender
@@ -388,6 +390,25 @@ injections outputType mode =
           if (mid === undefined) { mid = null; }
         }
 
+        // Durable msgs (runtimes with lamderaMsgStart, js/eventLog.js begin): the msg is
+        // serialised and handed over BEFORE the update runs, and the runtime writes it
+        // there and then, marked as not finished; lamderaMsgDone gives it the update's
+        // duration right after. So the msg a process dies in (a hang, an OOM) is on disk.
+        // Older runtimes have no lamderaMsgStart: the msg is logged after the update, as
+        // before. A serialise that throws here leaves that path to it too.
+        var durable = null;
+        var early = null;
+        if (isLamderaRuntime && loggingEnabled && typeof lamderaMsgStart === 'function') {
+          var sstart = mtime();
+          try { early = $$author$$project$$LBR$$serialize(msg); } catch (e) { early = null; }
+          if (early !== null) {
+            serializeDuration = mtime() - sstart;
+            pos = pos + 1;
+            durable = lamderaMsgStart(pos, global.config.version, early.a, serializeDuration, A2($$elm$$core$$Maybe$$withDefault, null, early.b), mid);
+            if (durable === undefined) { durable = null; }
+          }
+        }
+
         var start = mtime();
 
         var pair;
@@ -411,9 +432,12 @@ injections outputType mode =
           if (isLamderaRuntime && typeof lamderaUpdateCrashed === 'function') {
             var crashDuration = mtime() - start;
             try {
-              var c = null;
-              try { c = $$author$$project$$LBR$$serialize(msg); } catch (e) { /* recorded without its payload */ }
-              lamderaUpdateCrashed(global.config.version, c ? c.a : null, crashDuration, c ? A2($$elm$$core$$Maybe$$withDefault, null, c.b) : null, mid, err);
+              var c = early;
+              if (c === null) {
+                try { c = $$author$$project$$LBR$$serialize(msg); } catch (e) { /* recorded without its payload */ }
+              }
+              // The 7th argument, the durable row (if any), is marked as crashed.
+              lamderaUpdateCrashed(global.config.version, c ? c.a : null, crashDuration, c ? A2($$elm$$core$$Maybe$$withDefault, null, c.b) : null, mid, err, durable);
             } catch (e) {
               // Recording the crash must never replace the error that caused it.
             }
@@ -426,7 +450,14 @@ injections outputType mode =
         const updateDuration = mtime() - start;
         start = mtime();
 
-        if (isLamderaRuntime && loggingEnabled) {
+        if (durable !== null) {
+          // Written now: the update's own synchronous run, not its Cmds.
+          lamderaMsgDone(durable, updateDuration);
+          logDuration = mtime() - start;
+        } else if (early !== null) {
+          // The runtime took the msg but kept no row (logging went off meanwhile): nothing
+          // more to log.
+        } else if (isLamderaRuntime && loggingEnabled) {
           pos = pos + 1;
           const s = $$author$$project$$LBR$$serialize(msg);
           serializeDuration = mtime() - start;
