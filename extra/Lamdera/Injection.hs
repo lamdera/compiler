@@ -400,7 +400,16 @@ injections outputType mode =
         var early = null;
         if (isLamderaRuntime && loggingEnabled && typeof lamderaMsgStart === 'function') {
           var sstart = mtime();
-          try { early = $$author$$project$$LBR$$serialize(msg); } catch (e) { early = null; }
+          // Encoding in place: with direct codecs (_W3_setTarget) and a runtime that has
+          // lamderaMsgTarget, the msg's encoder writes straight into where the runtime
+          // stores it (its mmap journal), and lamderaMsgStart finds it already there. The
+          // target is one-shot and cleared after, so nothing else ever writes into it.
+          var inPlace = typeof lamderaMsgTarget === 'function' && typeof _W3_setTarget === 'function';
+          try {
+            if (inPlace) { _W3_setTarget(lamderaMsgTarget()); }
+            early = $$author$$project$$LBR$$serialize(msg);
+          } catch (e) { early = null; }
+          finally { if (inPlace) { _W3_setTarget(null); } }
           if (early !== null) {
             serializeDuration = mtime() - sstart;
             pos = pos + 1;

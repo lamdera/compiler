@@ -83,6 +83,30 @@ for (const mode of modes) {
           r1.buffer !== r2.buffer && r1.buffer !== r3.buffer && bytesOf(r1).equals(base) && bytesOf(r2).equals(base) && bytesOf(r3).equals(base));
       }
     }
+    // Encoding in place (_W3_setTarget, the Lamdera runtime's mmap journal): the next
+    // outermost encode writes into the target and its result is a view of exactly the
+    // written part; one that doesn't fit falls back to a fresh buffer with the same bytes;
+    // the target is taken by one encode only; nothing outside the target is touched.
+    if (D.setTarget) {
+      const at = 40;
+      for (const [label, room, inPlace] of [['roomy', base.length + 100, true], ['exact', base.length, true], ['short', base.length - 1, false], ['one byte', 1, base.length <= 1]]) {
+        if (room < 1) continue;
+        const ab = new ArrayBuffer(at + room + 64);
+        new Uint8Array(ab).fill(0xab);
+        D.setTarget(new Uint8Array(ab, at, room));
+        const r = D.encode(m);
+        const outside = new Uint8Array(ab, 0, at).every(b => b === 0xab) && new Uint8Array(ab, at + room).every(b => b === 0xab);
+        check(`${mode} in place (${label}) bytes n=${n}`, bytesOf(r).equals(base));
+        check(`${mode} in place (${label}) ${inPlace ? 'is the target' : 'falls back to its own buffer'} n=${n}`,
+          inPlace ? r.buffer === ab && r.byteOffset === at && r.byteLength === base.length : r.buffer !== ab && r.byteOffset === 0 && r.byteLength === r.buffer.byteLength);
+        check(`${mode} in place (${label}) writes nothing outside the target n=${n}`, outside);
+        const again = D.encode(m);
+        check(`${mode} in place (${label}) is one-shot n=${n}`, again.buffer !== ab && bytesOf(again).equals(base));
+      }
+      D.setTarget(new Uint8Array(0));
+      check(`${mode} an empty target is no target n=${n}`, D.encode(m).byteOffset === 0);
+      D.setTarget(null);
+    } else check(`${mode} setTarget available`, false);
     if (D.streamModel) {
       for (const size of [1, 7, 64, 4096]) {
         const chunks = [];
