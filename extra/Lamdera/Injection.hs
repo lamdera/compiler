@@ -372,6 +372,16 @@ injections outputType mode =
 
       var pos = 0;
 
+      // The version every msg of this backend is logged under: the one it was built as
+      // (LamderaGenerated.currentVersion), whose types its msgs are encoded in. Not
+      // global.config.version: that is the runtime's current version, and during an
+      // Evergreen upgrade it stays the previous one until the commit, while this (new)
+      // backend already runs its migration's Cmds and the msgs handed over to it. Those
+      // were logged under the previous version, encoded in this one's types. Backends
+      // without LamderaGenerated (tests) keep global.config.version.
+      var ownVersion = typeof $$author$$project$$LamderaGenerated$$currentVersion === 'number' ? $$author$$project$$LamderaGenerated$$currentVersion : null;
+      function msgVersion() { return ownVersion !== null ? ownVersion : global.config.version; }
+
       function mtime() { // microseconds
         if (!isLamderaRuntime) { return 0; }
         const hrTime = process.hrtime();
@@ -413,7 +423,7 @@ injections outputType mode =
           if (early !== null) {
             serializeDuration = mtime() - sstart;
             pos = pos + 1;
-            durable = lamderaMsgStart(pos, global.config.version, early.a, serializeDuration, A2($$elm$$core$$Maybe$$withDefault, null, early.b), mid);
+            durable = lamderaMsgStart(pos, msgVersion(), early.a, serializeDuration, A2($$elm$$core$$Maybe$$withDefault, null, early.b), mid);
             if (durable === undefined) { durable = null; }
           }
         }
@@ -446,7 +456,7 @@ injections outputType mode =
                 try { c = $$author$$project$$LBR$$serialize(msg); } catch (e) { /* recorded without its payload */ }
               }
               // The 7th argument, the durable row (if any), is marked as crashed.
-              lamderaUpdateCrashed(global.config.version, c ? c.a : null, crashDuration, c ? A2($$elm$$core$$Maybe$$withDefault, null, c.b) : null, mid, err, durable);
+              lamderaUpdateCrashed(msgVersion(), c ? c.a : null, crashDuration, c ? A2($$elm$$core$$Maybe$$withDefault, null, c.b) : null, mid, err, durable);
             } catch (e) {
               // Recording the crash must never replace the error that caused it.
             }
@@ -471,7 +481,7 @@ injections outputType mode =
           const s = $$author$$project$$LBR$$serialize(msg);
           serializeDuration = mtime() - start;
           start = mtime();
-          insertEvent(pos, global.config.version, s.a, updateDuration, serializeDuration, A2($$elm$$core$$Maybe$$withDefault, null, s.b), mid);
+          insertEvent(pos, msgVersion(), s.a, updateDuration, serializeDuration, A2($$elm$$core$$Maybe$$withDefault, null, s.b), mid);
           logDuration = mtime() - start;
         }
 

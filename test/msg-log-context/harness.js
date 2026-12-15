@@ -48,6 +48,8 @@ let nextId = 100;
 if (scenario !== 'notruntime') {
   global.isLamdera = true;
   global.loggingEnabled = true;
+  // The runtime's current version. Msgs are logged under the backend's own version
+  // (src/LamderaGenerated.elm, 9) instead: during an Evergreen upgrade the two differ.
   global.config = { version: 7 };
   global.insertEvent = function () { events.push(Array.prototype.slice.call(arguments)); };
 }
@@ -147,7 +149,7 @@ function verify() {
     for (const s of seen) { check(s.ctx === undefined, 'ctx must stay undefined, ' + s.kind + ' ' + s.label + ' saw ' + JSON.stringify(s.ctx)); }
     if (scenario === 'nohooks') {
       check(events.length > 0, 'insertEvent still called');
-      for (const e of events) { eq(e[6], null, 'insertEvent 7th argument without lamderaMsgBegin'); eq(e[1], 7, 'insertEvent version'); }
+      for (const e of events) { eq(e[6], null, 'insertEvent 7th argument without lamderaMsgBegin'); eq(e[1], 9, 'insertEvent version'); }
     } else {
       eq(events.length, 0, 'no insertEvent outside the runtime');
     }
@@ -169,7 +171,7 @@ function verify() {
     starts.forEach((st, i) => {
       eq(st.id, begins[i], 'lamderaMsgStart 6th argument #' + i);
       eq(st.pos, i + 1, 'lamderaMsgStart pos #' + i);
-      eq(st.version, 7, 'lamderaMsgStart version');
+      eq(st.version, 9, 'lamderaMsgStart version');
       check(typeof st.tipe === 'number', 'lamderaMsgStart tipe #' + i + ' is the serialize tag, got ' + st.tipe);
       check(typeof st.wire === 'number' && st.wire >= 0, 'lamderaMsgStart serialise time #' + i);
     });
@@ -190,7 +192,7 @@ function verify() {
   events.forEach((e, i) => {
     eq(e[6], begins[i], 'insertEvent 7th argument #' + i);
     eq(e[0], i + 1, 'insertEvent pos #' + i);
-    eq(e[1], 7, 'insertEvent version');
+    eq(e[1], 9, 'insertEvent version');
   });
   }
 
