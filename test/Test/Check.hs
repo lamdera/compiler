@@ -7,6 +7,8 @@ module Test.Check where
 import System.FilePath ((</>))
 import qualified System.Directory as Dir
 import qualified System.IO.Temp as Temp
+import qualified Control.Exception
+import System.Exit (ExitCode(..))
 import qualified Data.Text as T
 import qualified Data.Map as Map
 import qualified Data.Set as Set
@@ -159,6 +161,32 @@ suite = tests $
         [ "BackendModel type has changed since last deploy, but the \\\"backendModel\\\"\\nmigration claims it has not"
         , "ToFrontend type has changed since last deploy, but the \\\"toFrontend\\\"\\nmigration claims it has not"
         ]
+
+  , scope "a migration naming current types: refused, a warning under LAMDERA_MIGRATION_CHECK=warn (our rebuilds)" $ do
+      let
+        -- The check exits the process on a refusal: catch that as its ExitCode.
+        runCheck mode root =
+          withEnvVars [("LAMDERA_MIGRATION_CHECK", mode)] $
+            Control.Exception.try (Lamdera.CLI.Check.ensureSnapshotTypeReferences root) :: IO (Either ExitCode ())
+        fixture migration = do
+          root <- Temp.getCanonicalTemporaryDirectory >>= \tmp -> Temp.createTempDirectory tmp "snapshot-refs"
+          Dir.createDirectoryIfMissing True (root </> "src/Evergreen/Migrate")
+          Dir.createDirectoryIfMissing True (root </> "src/Evergreen/V2")
+          writeFile (root </> "src/Evergreen/V2/Types.elm") "module Evergreen.V2.Types exposing (..)\n\ntype alias BackendModel = {}\n"
+          writeFile (root </> "src/Evergreen/Migrate/V2.elm") migration
+          pure root
+
+      current <- io $ fixture "module Evergreen.Migrate.V2 exposing (..)\n\nimport Types\n\nx : Types.BackendModel -> ()\nx _ = ()\n"
+      snapshot <- io $ fixture "module Evergreen.Migrate.V2 exposing (..)\n\nimport Evergreen.V2.Types\n\nx : Evergreen.V2.Types.BackendModel -> ()\nx _ = ()\n"
+
+      strictCurrent <- io $ runCheck "" current
+      warnCurrent <- io $ runCheck "warn" current
+      strictSnapshot <- io $ runCheck "" snapshot
+      io $ mapM_ Dir.removeDirectoryRecursive [current, snapshot]
+
+      scope "current types, a user's check or deploy -> refused" $ expectEqual (Left (ExitFailure 1)) strictCurrent
+      scope "current types, our rebuild (warn) -> carries on" $ expectEqual (Right ()) warnCurrent
+      scope "snapshot types -> fine" $ expectEqual (Right ()) strictSnapshot
 
   , scope "extractTopLevelExpressions" $ do
       let input = [text|

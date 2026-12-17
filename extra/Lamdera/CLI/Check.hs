@@ -857,7 +857,17 @@ ensureSnapshotTypeReferences root = do
             Nothing -> pure Nothing
         Nothing -> pure Nothing
     )
-  Progress.throwMultiple $ Data.Maybe.catMaybes reports
+  -- Our own rebuilds of apps already deployed (fleet rebuilds, runtime rollouts, build
+  -- checks) set LAMDERA_MIGRATION_CHECK=warn: those migrations deployed fine, and an app
+  -- must not stop building because a rule arrived after its migration was written. A
+  -- user's own `lamdera check` and their deploys don't set it, and are refused.
+  mode <- Env.lookupEnv "LAMDERA_MIGRATION_CHECK"
+  let found = Data.Maybe.catMaybes reports
+  if mode == Just "warn"
+    then onlyWhen (not (null found)) $
+      Progress.report $ D.vcat $
+        D.fromChars "Warning, not refused in this rebuild: the app's own deploys and `lamdera check` refuse these migrations." : map Help.reportToDoc found
+    else Progress.throwMultiple found
 
 
 -- The imports of snapshotted modules whose types the migration names without the snapshot prefix,
@@ -929,6 +939,7 @@ snapshotTypeReferencesReport path version offending =
         [ D.vcat [ D.fromChars examples ]
         , D.reflow $ "A migration must name the types snapshotted for v" <> v <> ", e.g. `" <> snapshot firstModule <> ".BackendModel`. The current types only match them while v" <> v <> " is the newest version, so this breaks the next deploy after it."
         , D.reflow $ "Import " <> snapshot firstModule <> " and prefix each of these with `Evergreen.V" <> v <> ".`. If you didn't write them: `lamdera check` drops these prefixes while it runs, so an editor that saved this file during a check can leave it like this."
+        , D.fillSep ["See",D.cyan ("<https://dashboard.lamdera.app/docs/evergreen>"),"for how migrations use snapshot types."]
         ]
 
 ensureNoFalseClaims :: FilePath -> Text -> [(AST.Prim.TypeName.Name, String, String)] -> IO ()
