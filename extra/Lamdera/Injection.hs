@@ -236,6 +236,8 @@ injections outputType mode =
     //   - insertEvent gets N as its 7th argument.
     //   - so does lamderaMsgStart as its 6th (durable msgs, runtimes that define it: the
     //     msg is written before its update, see callUpdate.call below).
+    //   - both then get the msg's session id and client id (LBR.msgIds, null when
+    //     unknown): insertEvent as its 8th and 9th, lamderaMsgStart as its 7th and 8th.
     //
     // How: every scheduler process remembers the context it was started in (proc.lc) and
     // every message sent to a process's mailbox remembers the context of its sender
@@ -388,6 +390,17 @@ injections outputType mode =
         return Math.floor(hrTime[0] * 1000000 + hrTime[1] / 1000);
       }
 
+      // The session and client a msg came with (LBR.msgIds, runtimes from 20261219 have
+      // it): logged beside the msg, so a replay can hand updateFromFrontend the session it
+      // really had. Without them every replayed ToBackend ran with no session, and an app
+      // that looks its user up by session dropped the logged-in users' writes. null where
+      // this LBR predates msgIds; "" (a msg with none) is null too.
+      function msgIdsOf(msg) {
+        if (typeof $$author$$project$$LBR$$msgIds !== 'function') { return null; }
+        try { return $$author$$project$$LBR$$msgIds(msg); } catch (e) { return null; }
+      }
+      function idOrNull(s) { return typeof s === 'string' && s !== '' ? s : null; }
+
       callUpdate.call = function(update, msg, model) {
         var serializeDuration, logDuration = null;
 
@@ -423,7 +436,8 @@ injections outputType mode =
           if (early !== null) {
             serializeDuration = mtime() - sstart;
             pos = pos + 1;
-            durable = lamderaMsgStart(pos, msgVersion(), early.a, serializeDuration, A2($$elm$$core$$Maybe$$withDefault, null, early.b), mid);
+            var ids = msgIdsOf(msg);
+            durable = lamderaMsgStart(pos, msgVersion(), early.a, serializeDuration, A2($$elm$$core$$Maybe$$withDefault, null, early.b), mid, ids ? idOrNull(ids.a) : null, ids ? idOrNull(ids.b) : null);
             if (durable === undefined) { durable = null; }
           }
         }
@@ -481,7 +495,8 @@ injections outputType mode =
           const s = $$author$$project$$LBR$$serialize(msg);
           serializeDuration = mtime() - start;
           start = mtime();
-          insertEvent(pos, msgVersion(), s.a, updateDuration, serializeDuration, A2($$elm$$core$$Maybe$$withDefault, null, s.b), mid);
+          var qids = msgIdsOf(msg);
+          insertEvent(pos, msgVersion(), s.a, updateDuration, serializeDuration, A2($$elm$$core$$Maybe$$withDefault, null, s.b), mid, qids ? idOrNull(qids.a) : null, qids ? idOrNull(qids.b) : null);
           logDuration = mtime() - start;
         }
 
