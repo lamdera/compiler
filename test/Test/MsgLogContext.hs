@@ -65,7 +65,7 @@ runScenarios variant optimize = do
   results <- io $ mapM (\scenario -> do
       (exit, out, err) <- Ext.Common.cq_ "node" [fixture ++ "/harness.js", output, scenario, variant] ""
       pure (scenario, exit, out <> err)
-    ) ["hooks", "hooks-sets", "nohooks", "notruntime"]
+    ) ["hooks", "hooks-sets", "nohooks", "notruntime", "durable"]
 
   io $ rmdir elmHome
   io $ rmdir elmStuff

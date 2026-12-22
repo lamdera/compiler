@@ -15,6 +15,7 @@ evaluates it (in update, or in a Task.andThen callback).
 
 import Http
 import Json.Decode as D
+import LamderaGenerated
 import LamderaHelpers
 import Log
 import Process
@@ -155,7 +156,7 @@ main =
         ensureOutputInclusion =
             -- Functions that aren't referenced get DCE'd, but the injection uses these from JS
             ( ( serialize, LamderaHelpers.decodeWireAnalytics, LamderaHelpers.decodeWirePayloadHeader )
-            , Maybe.withDefault
+            , ( Maybe.withDefault, LamderaGenerated.currentVersion )
             )
     in
     Platform.worker

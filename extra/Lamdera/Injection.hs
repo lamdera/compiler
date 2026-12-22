@@ -234,6 +234,10 @@ injections outputType mode =
     //     including async resumes (Http responses, Process.sleep, Time.now, ...).
     //     Outside of those it is restored to what it was before (normally null/undefined).
     //   - insertEvent gets N as its 7th argument.
+    //   - so does lamderaMsgStart as its 6th (durable msgs, runtimes that define it: the
+    //     msg is written before its update, see callUpdate.call below).
+    //   - both then get the msg's session id and client id (LBR.msgIds, null when
+    //     unknown): insertEvent as its 8th and 9th, lamderaMsgStart as its 7th and 8th.
     //
     // How: every scheduler process remembers the context it was started in (proc.lc) and
     // every message sent to a process's mailbox remembers the context of its sender
@@ -370,11 +374,32 @@ injections outputType mode =
 
       var pos = 0;
 
+      // The version every msg of this backend is logged under: the one it was built as
+      // (LamderaGenerated.currentVersion), whose types its msgs are encoded in. Not
+      // global.config.version: that is the runtime's current version, and during an
+      // Evergreen upgrade it stays the previous one until the commit, while this (new)
+      // backend already runs its migration's Cmds and the msgs handed over to it. Those
+      // were logged under the previous version, encoded in this one's types. Backends
+      // without LamderaGenerated (tests) keep global.config.version.
+      var ownVersion = typeof $$author$$project$$LamderaGenerated$$currentVersion === 'number' ? $$author$$project$$LamderaGenerated$$currentVersion : null;
+      function msgVersion() { return ownVersion !== null ? ownVersion : global.config.version; }
+
       function mtime() { // microseconds
         if (!isLamderaRuntime) { return 0; }
         const hrTime = process.hrtime();
         return Math.floor(hrTime[0] * 1000000 + hrTime[1] / 1000);
       }
+
+      // The session and client a msg came with (LBR.msgIds, runtimes from 20261219 have
+      // it): logged beside the msg, so a replay can hand updateFromFrontend the session it
+      // really had. Without them every replayed ToBackend ran with no session, and an app
+      // that looks its user up by session dropped the logged-in users' writes. null where
+      // this LBR predates msgIds; "" (a msg with none) is null too.
+      function msgIdsOf(msg) {
+        if (typeof $$author$$project$$LBR$$msgIds !== 'function') { return null; }
+        try { return $$author$$project$$LBR$$msgIds(msg); } catch (e) { return null; }
+      }
+      function idOrNull(s) { return typeof s === 'string' && s !== '' ? s : null; }
 
       callUpdate.call = function(update, msg, model) {
         var serializeDuration, logDuration = null;
@@ -386,6 +411,35 @@ injections outputType mode =
           prevCtx = _Lamdera_G.lamderaCtx;
           mid = lamderaMsgBegin();
           if (mid === undefined) { mid = null; }
+        }
+
+        // Durable msgs (runtimes with lamderaMsgStart, js/eventLog.js begin): the msg is
+        // serialised and handed over BEFORE the update runs, and the runtime writes it
+        // there and then, marked as not finished; lamderaMsgDone gives it the update's
+        // duration right after. So the msg a process dies in (a hang, an OOM) is on disk.
+        // Older runtimes have no lamderaMsgStart: the msg is logged after the update, as
+        // before. A serialise that throws here leaves that path to it too.
+        var durable = null;
+        var early = null;
+        if (isLamderaRuntime && loggingEnabled && typeof lamderaMsgStart === 'function') {
+          var sstart = mtime();
+          // Encoding in place: with direct codecs (_W3_setTarget) and a runtime that has
+          // lamderaMsgTarget, the msg's encoder writes straight into where the runtime
+          // stores it (its mmap journal), and lamderaMsgStart finds it already there. The
+          // target is one-shot and cleared after, so nothing else ever writes into it.
+          var inPlace = typeof lamderaMsgTarget === 'function' && typeof _W3_setTarget === 'function';
+          try {
+            if (inPlace) { _W3_setTarget(lamderaMsgTarget()); }
+            early = $$author$$project$$LBR$$serialize(msg);
+          } catch (e) { early = null; }
+          finally { if (inPlace) { _W3_setTarget(null); } }
+          if (early !== null) {
+            serializeDuration = mtime() - sstart;
+            pos = pos + 1;
+            var ids = msgIdsOf(msg);
+            durable = lamderaMsgStart(pos, msgVersion(), early.a, serializeDuration, A2($$elm$$core$$Maybe$$withDefault, null, early.b), mid, ids ? idOrNull(ids.a) : null, ids ? idOrNull(ids.b) : null);
+            if (durable === undefined) { durable = null; }
+          }
         }
 
         var start = mtime();
@@ -411,9 +465,12 @@ injections outputType mode =
           if (isLamderaRuntime && typeof lamderaUpdateCrashed === 'function') {
             var crashDuration = mtime() - start;
             try {
-              var c = null;
-              try { c = $$author$$project$$LBR$$serialize(msg); } catch (e) { /* recorded without its payload */ }
-              lamderaUpdateCrashed(global.config.version, c ? c.a : null, crashDuration, c ? A2($$elm$$core$$Maybe$$withDefault, null, c.b) : null, mid, err);
+              var c = early;
+              if (c === null) {
+                try { c = $$author$$project$$LBR$$serialize(msg); } catch (e) { /* recorded without its payload */ }
+              }
+              // The 7th argument, the durable row (if any), is marked as crashed.
+              lamderaUpdateCrashed(msgVersion(), c ? c.a : null, crashDuration, c ? A2($$elm$$core$$Maybe$$withDefault, null, c.b) : null, mid, err, durable);
             } catch (e) {
               // Recording the crash must never replace the error that caused it.
             }
@@ -426,12 +483,20 @@ injections outputType mode =
         const updateDuration = mtime() - start;
         start = mtime();
 
-        if (isLamderaRuntime && loggingEnabled) {
+        if (durable !== null) {
+          // Written now: the update's own synchronous run, not its Cmds.
+          lamderaMsgDone(durable, updateDuration);
+          logDuration = mtime() - start;
+        } else if (early !== null) {
+          // The runtime took the msg but kept no row (logging went off meanwhile): nothing
+          // more to log.
+        } else if (isLamderaRuntime && loggingEnabled) {
           pos = pos + 1;
           const s = $$author$$project$$LBR$$serialize(msg);
           serializeDuration = mtime() - start;
           start = mtime();
-          insertEvent(pos, global.config.version, s.a, updateDuration, serializeDuration, A2($$elm$$core$$Maybe$$withDefault, null, s.b), mid);
+          var qids = msgIdsOf(msg);
+          insertEvent(pos, msgVersion(), s.a, updateDuration, serializeDuration, A2($$elm$$core$$Maybe$$withDefault, null, s.b), mid, qids ? idOrNull(qids.a) : null, qids ? idOrNull(qids.b) : null);
           logDuration = mtime() - start;
         }
 

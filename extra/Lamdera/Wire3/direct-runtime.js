@@ -1,5 +1,5 @@
 // ---- Wire3 direct codec runtime (see Lamdera/Wire3/Direct.hs) ----
-// W3_RUNTIME_VERSION 2026-10-28.1 (checked against the compiler binary by test/wire3-direct-proto/full/build.sh)
+// W3_RUNTIME_VERSION 2026-12-13.1 (checked against the compiler binary by test/wire3-direct-proto/full/build.sh)
 // Emitted once as a kernel node inside the Elm IIFE, after a small mode-specific
 // prelude Direct.hs generates (_W3_bytesNode, _W3_decoderValue, _W3_decoderFnOf,
 // _W3_T_RBNODE, _W3_T_SUBTREE). It references kernel and Elm globals only inside
@@ -256,16 +256,37 @@ function _W3_bytesEncode(e) {
   return _Bytes_encode(e);
 }
 
+// A one-shot place for the next outermost encode to write into (_W3_setTarget): the
+// Lamdera runtime's mmap journal, where a durable msg is stored (Lamdera/Injection.hs,
+// callUpdate). The result is then a view of exactly the written part of it, no copy. If
+// the encode outgrows it, the writer moves to an ordinary buffer as usual (_W3_grow) and
+// the result is a fresh one as without a target. Taken by the next outermost
+// _W3_runEncode whether or not it is used, and only by that one.
+var _W3_target = null;
+function _W3_setTarget(u8) { _W3_target = u8 instanceof Uint8Array && u8.length > 0 ? u8 : null; }
+
 // Run a direct encoder to one fresh, exactly-sized DataView. Re-entrant: a nested run
 // (an Elm-level encoder called back from a bridge) gets its own buffer.
 function _W3_runEncode(f, v) {
   var sbuf = _W3_buf, sdv = _W3_dv, spos = _W3_pos, sflush = _W3_flush, sactive = _W3_active;
+  var tgt = null;
   if (sactive) { _W3_buf = new Uint8Array(256); _W3_dv = new DataView(_W3_buf.buffer); }
+  else if (_W3_target !== null) {
+    tgt = _W3_target;
+    _W3_target = null;
+    _W3_buf = tgt;
+    _W3_dv = new DataView(tgt.buffer, tgt.byteOffset, tgt.length);
+  }
   _W3_pos = 0;
   _W3_flush = null;
   _W3_active = true;
   try {
     f(v);
+    if (tgt !== null && _W3_buf === tgt) {
+      // Written in place (see _W3_target). As _W3_fresh, so the Bytes value of its node is
+      // this view (no copy into a fresh buffer); like a fresh result, only that node has it.
+      return (_W3_fresh = new DataView(tgt.buffer, tgt.byteOffset, _W3_pos));
+    }
     if (_W3_pos > (1 << 20)) {
       // Big result: hand the grown buffer over as the result (a view of exactly the
       // written bytes, as elm/bytes Bytes values may be) instead of copying it, and start
@@ -277,6 +298,8 @@ function _W3_runEncode(f, v) {
     return (_W3_fresh = new DataView(_W3_buf.slice(0, _W3_pos).buffer));
   } finally {
     if (sactive) { _W3_buf = sbuf; _W3_dv = sdv; }
+    // The target is never the writer's buffer after its encode.
+    else if (tgt !== null) { _W3_buf = sbuf; _W3_dv = sdv; }
     // Never keep a big buffer between encodes (also when an encode threw halfway).
     else if (_W3_buf.length > (1 << 20)) { _W3_buf = new Uint8Array(1 << 16); _W3_dv = new DataView(_W3_buf.buffer); }
     _W3_pos = spos;

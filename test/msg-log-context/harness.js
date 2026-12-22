@@ -9,6 +9,8 @@
 //   hooks-sets  runtime with lamderaMsgBegin that also sets global.lamderaCtx = id
 //   nohooks     runtime without lamderaMsgBegin (older runtimes): everything inert
 //   notruntime  no isLamdera at all (lamdera live, tests, ...): everything inert
+//   durable     hooks plus lamderaMsgStart / lamderaMsgDone (durable msgs): the msg is
+//               handed over before its update and its duration after, no insertEvent
 //   bench       per-step overhead measurement, prints numbers, no checks
 
 'use strict';
@@ -39,19 +41,35 @@ const one = (kind, label) => {
 
 const begins = [];
 const events = [];
+const starts = [];
+const dones = [];
 let nextId = 100;
 
 if (scenario !== 'notruntime') {
   global.isLamdera = true;
   global.loggingEnabled = true;
+  // The runtime's current version. Msgs are logged under the backend's own version
+  // (src/LamderaGenerated.elm, 9) instead: during an Evergreen upgrade the two differ.
   global.config = { version: 7 };
   global.insertEvent = function () { events.push(Array.prototype.slice.call(arguments)); };
 }
-if (scenario === 'hooks' || scenario === 'bench') {
+if (scenario === 'hooks' || scenario === 'bench' || scenario === 'durable') {
   global.lamderaMsgBegin = () => { const id = nextId++; begins.push(id); return id; };
 }
 if (scenario === 'hooks-sets') {
   global.lamderaMsgBegin = () => { const id = nextId++; begins.push(id); global.lamderaCtx = id; return id; };
+}
+
+if (scenario === 'durable') {
+  global.lamderaMsgStart = function (pos, version, tipe, wire, bytes, id) {
+    record('start', String(id));
+    starts.push({ pos, version, tipe, wire, bytes, id });
+    return { id };
+  };
+  global.lamderaMsgDone = function (h, duration) {
+    record('done', String(h.id));
+    dones.push({ id: h.id, duration });
+  };
 }
 
 const origLog = console.log;
@@ -131,7 +149,7 @@ function verify() {
     for (const s of seen) { check(s.ctx === undefined, 'ctx must stay undefined, ' + s.kind + ' ' + s.label + ' saw ' + JSON.stringify(s.ctx)); }
     if (scenario === 'nohooks') {
       check(events.length > 0, 'insertEvent still called');
-      for (const e of events) { eq(e[6], null, 'insertEvent 7th argument without lamderaMsgBegin'); eq(e[1], 7, 'insertEvent version'); }
+      for (const e of events) { eq(e[6], null, 'insertEvent 7th argument without lamderaMsgBegin'); eq(e[1], 9, 'insertEvent version'); }
     } else {
       eq(events.length, 0, 'no insertEvent outside the runtime');
     }
@@ -144,13 +162,39 @@ function verify() {
   updProbes.forEach((s, i) => eq(s.ctx, begins[i], 'ctx in update ' + s.label));
   const mid = label => one('probe', 'upd:' + label).ctx;
 
+  if (scenario === 'durable') {
+    // lamderaMsgStart BEFORE each update (with the msg id, pos, version and its payload),
+    // lamderaMsgDone right after it, and never insertEvent
+    eq(events.length, 0, 'no insertEvent with lamderaMsgStart');
+    eq(starts.length, begins.length, 'one lamderaMsgStart per update');
+    eq(dones.length, begins.length, 'one lamderaMsgDone per update');
+    starts.forEach((st, i) => {
+      eq(st.id, begins[i], 'lamderaMsgStart 6th argument #' + i);
+      eq(st.pos, i + 1, 'lamderaMsgStart pos #' + i);
+      eq(st.version, 9, 'lamderaMsgStart version');
+      check(typeof st.tipe === 'number', 'lamderaMsgStart tipe #' + i + ' is the serialize tag, got ' + st.tipe);
+      check(typeof st.wire === 'number' && st.wire >= 0, 'lamderaMsgStart serialise time #' + i);
+    });
+    dones.forEach((d, i) => {
+      eq(d.id, begins[i], 'lamderaMsgDone handle #' + i);
+      check(typeof d.duration === 'number' && d.duration >= 0, 'lamderaMsgDone duration #' + i + ' is a number, got ' + d.duration);
+    });
+    for (const u of updProbes) {
+      const st = one('start', String(u.ctx));
+      const dn = one('done', String(u.ctx));
+      check(st.at < u.at, 'lamderaMsgStart before the update ' + u.label);
+      check(dn.at > u.at, 'lamderaMsgDone after the update ' + u.label);
+      check(st.ctx !== u.ctx, 'lamderaMsgStart runs outside the msg context');
+    }
+  } else {
   // insertEvent got the id as 7th argument, one event per update, pos kept
   eq(events.length, begins.length, 'one insertEvent per update');
   events.forEach((e, i) => {
     eq(e[6], begins[i], 'insertEvent 7th argument #' + i);
     eq(e[0], i + 1, 'insertEvent pos #' + i);
-    eq(e[1], 7, 'insertEvent version');
+    eq(e[1], 9, 'insertEvent version');
   });
+  }
 
   // Debug.log in update (dev build only, Debug is not allowed with --optimize)
   if (mode === 'dev') {
