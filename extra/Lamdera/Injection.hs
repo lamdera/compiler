@@ -247,6 +247,47 @@ injections outputType mode =
     // of the update that produced them. The kernel functions are wrapped here rather than
     // edited, so frontend output and non-runtime backends are untouched.
     var _Lamdera_G = typeof globalThis !== 'undefined' ? globalThis : global;
+
+    // Crash guards: user code that throws must not stop the scheduler.
+    //
+    // The kernel marks itself busy while it steps processes (_Scheduler_working) and while it
+    // dispatches effects (_Platform_effectsActive), and an exception out of either loop leaves
+    // that mark on for good: from then on everything is queued and nothing is ever run. The
+    // process stays up, as the runtime catches uncaught exceptions, but the app is mute: no
+    // Cmds, no subscriptions, no msgs from either (an outage on 2026-12-22).
+    //
+    // An update that throws is not handled here: sendToApp gives that to the errorHandler the
+    // runtime passes to init, see callUpdate.call below. These are for everything else run
+    // from those loops: Task callbacks, the runtime's subscribers to outgoing ports, and, with
+    // a runtime that passes no errorHandler, updates too. The step (or batch of effects) that
+    // threw is dropped and the loop goes on to the next. A process waiting for its next
+    // message, which is where effect managers are when they run such code, still gets it; any
+    // other process ends there. The error then goes where it always went, the process's
+    // uncaughtException handlers, only from a timer rather than through the kernel.
+    //
+    // First, so the log context below wraps these and is restored as usual.
+    function _Lamdera_rethrowLater(err) {
+      setTimeout(function() { throw err; }, 0);
+    }
+
+    if ( isLamderaRuntime
+      && typeof _Scheduler_step === 'function'
+      && typeof _Platform_dispatchEffects === 'function'
+      ) {
+      (function() {
+        var step = _Scheduler_step;
+        var dispatchEffects = _Platform_dispatchEffects;
+
+        _Scheduler_step = function(proc) {
+          try { step(proc); } catch (err) { _Lamdera_rethrowLater(err); }
+        };
+
+        _Platform_dispatchEffects = function(managers, cmdBag, subBag) {
+          try { dispatchEffects(managers, cmdBag, subBag); } catch (err) { _Lamdera_rethrowLater(err); }
+        };
+      })();
+    }
+
     var _Lamdera_pendingMid = null; // id of the msg whose effects the next _Platform_enqueueEffects dispatches
     var _Lamdera_fxCtx = []; // context per entry of the kernel's effects queue, in the same order
     var _Lamdera_proc = null; // the process being stepped
@@ -463,6 +504,10 @@ injections outputType mode =
           // record before the error carries on as before. Logged whether or not logging is
           // on: it is rare, and the one msg you most need to see. Without the runtime hook
           // (older runtimes, lamdera live) the error just carries on.
+          // It carries on to sendToApp (elm/core, Platform.js), which hands it to the
+          // errorHandler given to init and returns as if the msg had never come. Runtimes
+          // that give none get it thrown out of the port they sent to, or, from within the
+          // scheduler, caught by the crash guards above.
           if (isLamderaRuntime && typeof lamderaUpdateCrashed === 'function') {
             var crashDuration = mtime() - start;
             try {
