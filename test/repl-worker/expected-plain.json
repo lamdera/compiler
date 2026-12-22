@@ -124,5 +124,17 @@
     [
       "-- NAMING ERROR ----------------------------------------------------------- REPL\n\nI cannot find a `nope` variable:\n\n6|   nope + 1\n     ^^^^\nThese names seem close though:\n\n    not\n    cos\n    never\n    xor\n\nHint: Read <https://elm-lang.org/0.19.4/imports> to see how `import`\ndeclarations work in Elm.\n\n"
     ]
+  ],
+  [
+    "a = 5",
+    [
+      "5 : number"
+    ]
+  ],
+  [
+    "a + 1",
+    [
+      "6 : number"
+    ]
   ]
 ]

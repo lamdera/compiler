@@ -29,6 +29,8 @@ import qualified Test.CLI
 import qualified Test.LiveServe
 import qualified Test.MultiVersion
 import qualified Test.PackageProblem
+import qualified Test.PackageCache
+import qualified Test.ReplWorker
 import qualified Test.Ext.ElmPages.Check
 import qualified Test.Ext.Filewatch
 import qualified Test.TypeHashes
@@ -179,6 +181,8 @@ allTests =
     , scope "Test.TypeHashes -> " $ Test.TypeHashes.suite
     , scope "Test.Check -> " $ Test.Check.suite
     , scope "Test.PackageProblem -> " $ Test.PackageProblem.suite
+    , scope "Test.PackageCache -> " $ Test.PackageCache.suite
+    , scope "Test.ReplWorker -> " $ Test.ReplWorker.suite
     -- , scope "Lamdera.Evergreen.TestMigrationHarness -> " $ Test.Lamdera.Evergreen.TestMigrationHarness.suite
     , scope "Lamdera.Evergreen.TestMigrationGenerator -> " $ Test.Lamdera.Evergreen.TestMigrationGenerator.suite
     , scope "Test.WebGL -> " $ Test.WebGL.suite

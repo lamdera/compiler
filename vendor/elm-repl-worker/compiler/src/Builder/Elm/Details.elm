@@ -531,7 +531,7 @@ verifyOwnDep cache depsMVar pkg ((Solver.Details vsn _) as details) fingerprint 
 
 
 {-| @LAMDERA The artifacts file the Lamdera compiler writes into each package directory.
-The literal is a placeholder: building the worker (extra/Lamdera/Repl.hs) replaces it
+The literal is a placeholder: embedding the worker (extra/Lamdera/Repl.hs) replaces it
 in the generated JavaScript with Lamdera.Version.artifacts, e.g.
 artifacts.lamdera-1.5.0-0.19.3.dat. It is read with Builder.Elm.CompilerArtifacts,
 never written.

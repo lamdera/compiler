@@ -42,6 +42,10 @@ globalThis.XMLHttpRequest = XMLHttpRequest
 let worker = null
 let pending = null
 
+// What the live page has in scope for Lamdera.Repl.Interface (fem, capture, ...)
+let captures = Object.create(null)
+const app = { fns: { getModel: () => ({ fem: { message: 'the frontend model' }, bem: { message: 'the backend model' }, nodeType: { $: 'Leader' } }) } }
+
 // As in extra/elm-pkg-js/repl.js, including its direct eval.
 function interpret(code) {
   code = code.replace(
