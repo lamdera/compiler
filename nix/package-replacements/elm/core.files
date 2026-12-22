@@ -1,6 +1,9 @@
 javascript-interface.md
+src/Elm/Kernel/Char.js
 src/Elm/Kernel/Debug.js
 src/Elm/Kernel/List.js
 src/Elm/Kernel/Platform.js
 src/Elm/Kernel/Scheduler.js
+src/Elm/Kernel/String.js
 src/Elm/Kernel/Utils.js
+tests/tests/Test/String.elm

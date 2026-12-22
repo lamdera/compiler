@@ -469,6 +469,7 @@ Executable lamdera
         Test.MultiVersion
         Test.JsOutput
         Test.MsgLogContext
+        Test.StringSurrogates
         Test.WebGL
         Test.BackwardsCompat
         Test.Lamdera.Evergreen.TestMigrationHarness
