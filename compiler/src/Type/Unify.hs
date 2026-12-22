@@ -22,6 +22,8 @@ import qualified AST.Prim.TypeName as T
 import qualified AST.Prim.TypeVar as T
 import qualified Elm.ModuleName as ModuleName
 import qualified Reporting.Render.Type as Err
+import qualified Elm.Interface as I -- @LAMDERA
+import qualified Type.Closed as Closed -- @LAMDERA
 import qualified Type.Occurs as Occurs
 import Type.Type as Type
 import qualified Type.UnionFind as UF
@@ -106,12 +108,20 @@ actuallyUnify context@(Context _ (Descriptor firstContent _ _ _) _ (Descriptor s
 -- UNIFY VARIABLES
 
 
+-- @LAMDERA A flex variable that can be any type becomes the alias, like in 0.19.1 to 0.19.3,
+-- rather than the type the alias stands for. Every value of an inferred type lost its
+-- aliases otherwise, so they were expanded in interfaces and compared field by field.
+
+
 unifyFlex :: Context -> T.Var -> Content -> Content -> Unify ()
 unifyFlex context var content otherContent =
   case otherContent of
     Flex  otherVar    -> unifyFlexWithFlex context var content otherVar otherContent
     Rigid otherVar    -> unifyRigidWithFlex (reorient context) otherVar otherContent var
-    Alias _ _ _ _ _ v -> subUnify (_first context) v
+    Alias _ _ _ _ _ v ->
+      case var of
+        T.Var _ T.Any -> merge context otherContent -- @LAMDERA
+        _             -> subUnify (_first context) v
     Structure       t -> unifyFlexWithStructure context var t otherContent
     Error             -> merge context Error
 
@@ -225,6 +235,15 @@ unifyFlexWithStructure context (T.Var _ con) flatType content =
         T.CompAppend -> mismatch
         T.Number     -> mismatch
 
+    -- @LAMDERA
+    ClosedRec1 _ _ ->
+      case con of
+        T.Any        -> merge context content
+        T.Comparable -> mismatch
+        T.Appendable -> mismatch
+        T.CompAppend -> mismatch
+        T.Number     -> mismatch
+
     ExtRec1 _ _ _ ->
       case con of
         T.Any        -> merge context content
@@ -275,6 +294,9 @@ isAppendable home name =
 unifyAlias :: Context -> ModuleName.Canonical -> T.Name -> A.Array Variable -> Variable -> Content -> Unify ()
 unifyAlias context home name args realVar otherContent =
   case otherContent of
+    Flex (T.Var _ T.Any) ->
+      merge context (_content (_firstDesc context)) -- @LAMDERA
+
     Flex _ ->
       subUnify realVar (_second context)
 
@@ -388,6 +410,31 @@ unifyStruct context flatType content otherContent =
                   (ExtRec fs1 e1, Record fs2   ) -> unifyRecExt (reorient context) fs2 content fs1 e1
                   (ExtRec fs1 e1, ExtRec fs2 e2) -> unifyExtExt context fs1 e1 content fs2 e2 otherContent
 
+        -- @LAMDERA see Type.Closed. Only the fields the other record names get a variable,
+        -- unless it names all of them.
+        (ClosedRec1 _ fields1, ClosedRec1 _ fields2) ->
+            if Closed.isSameRecord fields1 fields2
+            then merge context content
+            else unifyRecord context (Closed.openRecord fields1) content (Closed.openRecord fields2)
+
+        (ClosedRec1 _ fields1, Record1 _ fields2) ->
+            unifyRecord context (Closed.openRecord fields1) content fields2
+
+        (Record1 _ fields1, ClosedRec1 _ fields2) ->
+            unifyRecord context fields1 content (Closed.openRecord fields2)
+
+        (ClosedRec1 _ fields1, ExtRec1 _ fields2 ext2) ->
+            do  flat2 <- flatten fields2 ext2
+                case flat2 of
+                  Record fs   -> unifyRecord context (Closed.openRecord fields1) content fs
+                  ExtRec fs e -> unifyClosedExt context fields1 content fs e
+
+        (ExtRec1 _ fields1 ext1, ClosedRec1 _ fields2) ->
+            do  flat1 <- flatten fields1 ext1
+                case flat1 of
+                  Record fs   -> unifyRecord (reorient context) (Closed.openRecord fields2) otherContent fs
+                  ExtRec fs e -> unifyClosedExt (reorient context) fields2 otherContent fs e
+
         (Pair1 a b, Pair1 x y) ->
             do  subUnify a x
                 subUnify b y
@@ -490,6 +537,47 @@ unifyRecExt context fields1 content partial2 ext2 =
 
 
 
+-- @LAMDERA UNIFY CLOSED RECORD WITH EXTENSIBLE RECORD
+--
+-- What unifyRecExt does, looking up each field of the extensible record rather than walking
+-- the closed one, which can have thousands. See Type.Closed.
+
+
+unifyClosedExt :: Context -> NEM.Map N.Name I.Type -> Content -> NEM.Map N.Name Variable -> Variable -> Unify ()
+unifyClosedExt context fields1 content partial2 ext2 =
+  do  isGood <- loop True (NEM.toList partial2)
+      if isGood
+        then
+          do  ext1 <- fresh context (Structure rest)
+              subUnify ext1 ext2
+              merge context content
+        else
+          mismatch
+  where
+    loop isGood fields =
+      case fields of
+        [] ->
+          return isGood
+
+        (name, expected) : others ->
+          case NEM.lookup name fields1 of
+            Nothing ->
+              loop False others
+
+            Just tipe ->
+              do  actual <- io (Closed.toVariable tipe)
+                  isSame <- unifyField actual expected
+                  loop (isGood && isSame) others
+
+    rest =
+      if NEM.size fields1 == NEM.size partial2
+      then Empty1
+      else ClosedRec1 order (NEM.unsafeDiff fields1 partial2)
+
+    !(F.Order order) = F.unordered
+
+
+
 -- UNIFY EXTENSIBLE RECORDS
 
 
@@ -581,6 +669,7 @@ flattenHelp fields variable =
           case t of
             Empty1         -> return $ Record fields
             Record1 _ fs   -> return $ Record (NEM.union fields fs)
+            ClosedRec1 _ fs -> return $ Record (NEM.union fields (Closed.openRecord fs)) -- @LAMDERA
             ExtRec1 _ fs e -> flattenHelp (NEM.union fields fs) e
             App1 _ _ _ _   -> return $ ExtRec fields variable
             Fun1 _ _       -> return $ ExtRec fields variable
