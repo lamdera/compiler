@@ -454,6 +454,7 @@ Executable lamdera
         Test.EasyTestSpinner
         Test.Ext.Filewatch
         Test.PackageProblem
+        Test.PackageCache
         Test.ReplWorker
         Test.Check
         Test.Helpers

@@ -273,23 +273,41 @@ writePackage destination archive =
       return ()
 
     entry:entries ->
+      -- @LAMDERA src/ is unpacked under another name and renamed when it is complete.
+      -- Elm.Details.verifyDep takes a src/ that exists as a complete package, so a
+      -- download cut short (Ctrl-C, a full disk, `lamdera reset` deleting ELM_HOME
+      -- meanwhile) would otherwise be PROBLEM BUILDING DEPENDENCIES on every build after.
       do  let root = length (Zip.eRelativePath entry)
+              partial = destination </> "src.partial"
+              src = destination </> "src"
+          Dir.removePathForcibly partial
           mapM_ (writeEntry destination root) entries
+          hasSrc <- Dir.doesDirectoryExist partial
+          if hasSrc
+            then do
+              Dir.removePathForcibly src
+              Dir.renameDirectory partial src
+            else return ()
 
 
 writeEntry :: FilePath -> Int -> Zip.Entry -> IO ()
 writeEntry destination root entry =
   let
     path = drop root (Zip.eRelativePath entry)
+    -- @LAMDERA see writePackage
+    target =
+      if List.isPrefixOf "src/" path
+        then destination </> "src.partial" </> drop 4 path
+        else destination </> path
   in
   if List.isPrefixOf "src/" path && last path == '/'
-  then Dir.createDirectoryIfMissing True (destination </> path)
+  then Dir.createDirectoryIfMissing True target
   else
     if List.isPrefixOf "src/" path && (FP.isExtensionOf "elm" path || List.isPrefixOf "src/Elm/Kernel/" path && FP.isExtensionOf "js" path)
     || path == "LICENSE"
     || path == "README.md"
     || path == "elm.json"
-    then LBS.writeFile (destination </> path) (Zip.fromEntry entry)
+    then LBS.writeFile target (Zip.fromEntry entry)
     else return ()
 
 
