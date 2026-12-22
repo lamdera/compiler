@@ -331,6 +331,43 @@ suite =
             |])
           ]
 
+    , -- Not an upstream bug: 0.19.4 compiles this, 0.19.1 to 0.19.3 said INFINITE TYPE. Ours
+      -- to break, as we keep the alias when a type variable is unified with one (mergeAlias
+      -- in Type.Unify).
+      scope "a value used as itself and as an alias of its own type variable" $
+        compiles "alias-of-variable"
+          [ ("src/Main.elm", [text|
+              module Main exposing (both, either, nested)
+
+              type alias Id a =
+                  a
+
+              type alias Same a =
+                  Id a
+
+              toId : a -> Id a
+              toId _ =
+                  Debug.todo "toId"
+
+              toSame : a -> Same a
+              toSame _ =
+                  Debug.todo "toSame"
+
+              either x =
+                  if True then
+                      x
+
+                  else
+                      toId x
+
+              both =
+                  \x -> [ toId x, x ]
+
+              nested x =
+                  [ toSame x, x, toId x ]
+            |])
+          ]
+
     , -- reported upstream by someone else; eriktim/elm-protocol-buffers 1.2.0 uses it
       scope "an alias of the empty record has a constructor, in its module and imported" $
         compiles "empty-record-ctor"

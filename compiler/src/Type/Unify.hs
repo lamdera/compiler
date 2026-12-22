@@ -120,7 +120,7 @@ unifyFlex context var content otherContent =
     Rigid otherVar    -> unifyRigidWithFlex (reorient context) otherVar otherContent var
     Alias _ _ _ _ _ v ->
       case var of
-        T.Var _ T.Any -> merge context otherContent -- @LAMDERA
+        T.Var _ T.Any -> mergeAlias context otherContent (subUnify (_first context) v) -- @LAMDERA
         _             -> subUnify (_first context) v
     Structure       t -> unifyFlexWithStructure context var t otherContent
     Error             -> merge context Error
@@ -295,7 +295,7 @@ unifyAlias :: Context -> ModuleName.Canonical -> T.Name -> A.Array Variable -> V
 unifyAlias context home name args realVar otherContent =
   case otherContent of
     Flex (T.Var _ T.Any) ->
-      merge context (_content (_firstDesc context)) -- @LAMDERA
+      mergeAlias context (_content (_firstDesc context)) (subUnify realVar (_second context)) -- @LAMDERA
 
     Flex _ ->
       subUnify realVar (_second context)
@@ -322,6 +322,32 @@ unifyAlias context home name args realVar otherContent =
 
     Error ->
       merge context Error
+
+
+-- @LAMDERA A flex variable becomes the alias, unless the alias stands for a bare type
+-- variable (`type alias Id a = a`). That variable can be the flex variable itself, and
+-- `a` becoming `Id a` would be an INFINITE TYPE, as it was in 0.19.1 to 0.19.3.
+
+
+mergeAlias :: Context -> Content -> Unify () -> Unify ()
+mergeAlias context alias unifyReal =
+  do  isVar <- io (standsForVariable alias)
+      if isVar
+        then unifyReal
+        else merge context alias
+
+
+standsForVariable :: Content -> IO Bool
+standsForVariable content =
+  case content of
+    Flex  _            -> return True
+    Rigid _            -> return True
+    Structure _        -> return False
+    Error              -> return False
+    Alias _ _ _ xs _ v ->
+      if A.isEmpty xs
+      then return False -- has no type variables, so do not build it (Type.Closed)
+      else standsForVariable . _content =<< UF.get v
 
 
 unifyArgs :: [Variable] -> A.Array Variable -> A.Array Variable -> ([Variable] -> () -> IO r) -> ([Variable] -> () -> IO r) -> IO r
