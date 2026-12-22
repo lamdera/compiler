@@ -2,10 +2,11 @@
 
 module Test.BackendCrash where
 
-{-| A backend whose user code throws keeps running: the crash guards in the backend injection
+{-| An app whose user code throws keeps running: the crash guards in the injection
 (extra/Lamdera/Injection.hs) and the errorHandler init option (elm/core, Platform.js).
-Compiles test/backend-crash in dev and --optimize modes and runs it under node with
-stand-ins for the runtime globals (test/backend-crash/harness.js).
+Compiles test/backend-crash as a backend and as a frontend, in dev and --optimize modes, and
+runs it under node with stand-ins for the runtime globals (test/backend-crash/harness.js).
+The runtime's test/frontend-crash does a whole app in a browser, and `lamdera live`.
 -}
 
 import qualified System.Exit as Exit
@@ -22,27 +23,39 @@ import qualified Lamdera.Relative
 
 suite :: Test ()
 suite =
-  tests
-    [ scope "backend crash, dev build" $ requireBinaryOnPath "node" $ runHarness "dev" False
-    , scope "backend crash, --optimize build" $ requireBinaryOnPath "node" $ runHarness "prod" True
-    ]
+  requireBinaryOnPath "node" $ do
+    fixture <- io $ Lamdera.Relative.requireDir "test/backend-crash"
+    let elmHome = fixture ++ "/elm-home"
+    -- One ELM_HOME for the four builds: each download is one more that can time out
+    io $ rmdir elmHome
+    results <- mapM (\(main_, variant, optimize) -> runHarness fixture elmHome main_ variant optimize)
+      [ ("LBR", "dev", False)
+      , ("LBR", "prod", True)
+      , ("LFR", "dev", False)
+      , ("LFR", "prod", True)
+      ]
+    io $ rmdir elmHome
+
+    mapM_ (\(label, exit, out) ->
+        scope label $
+          if exit == Exit.ExitSuccess
+            then ok
+            else crash $ "harness failed for " ++ label ++ ":\n" ++ take 4000 out
+      ) (concat results)
 
 
-runHarness :: String -> Bool -> Test ()
-runHarness variant optimize = do
-  fixture <- io $ Lamdera.Relative.requireDir "test/backend-crash"
+runHarness :: FilePath -> FilePath -> String -> String -> Bool -> Test [(String, Exit.ExitCode, String)]
+runHarness fixture elmHome main_ variant optimize = do
   let
     project = fixture ++ "/" ++ variant
-    elmHome = project ++ "/elm-home"
     elmStuff = project ++ "/elm-stuff"
     output = elmStuff ++ "/out.js"
 
   _ <- ioSilenced $ do
-    rmdir elmHome
     rmdir elmStuff
     Test.Helpers.withElmHome elmHome $
       Ext.Common.withProjectRoot project $
-        Make.run ["../src/LBR.elm"] $
+        Make.run ["../src/" ++ main_ ++ ".elm"] $
           Make.Flags
             { _debug = False
             , _optimize = optimize
@@ -56,15 +69,8 @@ runHarness variant optimize = do
 
   results <- io $ mapM (\where_ -> do
       (exit, out, err) <- Ext.Common.cq_ "node" [fixture ++ "/harness.js", output, where_] ""
-      pure (where_, exit, out <> err)
+      pure (main_ ++ " " ++ variant ++ " " ++ where_, exit, out <> err)
     ) ["direct", "later", "sync", "tick", "task", "port", "subscriptions"]
 
-  io $ rmdir elmHome
   io $ rmdir elmStuff
-
-  mapM_ (\(where_, exit, out) ->
-      scope where_ $
-        if exit == Exit.ExitSuccess
-          then ok
-          else crash $ "harness failed for " ++ variant ++ " " ++ where_ ++ ":\n" ++ take 4000 out
-    ) results
+  pure results
