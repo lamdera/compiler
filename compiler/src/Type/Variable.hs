@@ -79,7 +79,7 @@ data FlatType
   | Triple1 Variable Variable Variable
   | Empty1
   | Record1 F.Order# (NEM.Map N.Name Variable)
-  | ClosedRec1 F.Order# (NEM.Map N.Name I.Type) -- @LAMDERA a record without type variables, see Type.Closed
+  | TypeRec1 F.Order# (A.Array Variable) (NEM.Map N.Name I.Type) -- @LAMDERA a record that keeps its fields as types over the arguments of an alias (none: it has no type variables), see Type.Closed
   | ExtRec1 F.Order# (NEM.Map N.Name Variable) Variable
 
 

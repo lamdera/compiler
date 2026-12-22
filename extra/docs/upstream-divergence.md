@@ -93,6 +93,7 @@ the cases in Test.Upstream0194 still pass.
 | Applications at any Elm 0.19.x up to the compiler's own version build. Upstream 0.19.4 accepts only 0.19.4 | c7ecddec | Existing apps and packages keep building without editing elm.json. Test.MultiVersion |
 | The type checker and builder performance work (deferred alias bodies, closed types outside the pools, the interface type table, the build scheduler, and so on) | from 1e5b0301 on | Large Lamdera apps compile much faster. It changes upstream's `Type/`, `Build`, and the `.elmi` format, so every upstream merge in those files needs care. Test.CompilePerf and Test.ElmiTypeTable cover it, and `.elmi`/`.elmo` should match the previous release byte for byte on real apps |
 | Types without type variables are built when something looks at them (`Type/Closed.hs`). 0.19.4 builds an alias's whole body for every mention of it: with a record of 16,000 fields passed to thousands of functions, a build of 14s took over 3 minutes | see `Type/Closed.hs` | As above. Test.CompilePerf |
+| The record of an alias with type variables keeps its fields as types over the alias's arguments (`TypeRec1`), and only the fields something reads are built, with the rank of the record. 0.19.4 builds all of them for every mention of the alias | see `Type/Closed.hs` | As above, for `type alias Translations msg = { ... }`. Test.CompilePerf, and Test.Upstream0194 (records of aliases with type variables) |
 
 
 ## Not yet fixed by us

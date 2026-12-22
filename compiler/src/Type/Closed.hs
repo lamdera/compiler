@@ -2,8 +2,11 @@
 module Type.Closed
   ( isClosed
   , toVariable
+  , build
+  , toReadOnly
   , openRecord
   , isSameRecord
+  , onlyUsed
   )
   where
 
@@ -31,7 +34,7 @@ import qualified Type.UnionFind as UF
 -- a variable for each part of it, all the way down, to look at two or three of them.
 --
 -- So the variables of a closed type are built when something looks at them, one level at a
--- time, and a record without type variables (ClosedRec1) keeps its fields as types: reading
+-- time, and a record without type variables (TypeRec1) keeps its fields as types: reading
 -- one field of 16,000 builds the variable for that field.
 --
 -- Building them late is safe because it is only allocation:
@@ -42,6 +45,18 @@ import qualified Type.UnionFind as UF
 --     time they are built.
 --   - each mention still gets variables of its own, like before, so an error in one place
 --     (which turns the variable into Error) does not reach the others.
+--
+-- RECORDS OF AN ALIAS WITH TYPE VARIABLES
+--
+-- `type alias Translations msg = { ... }` has type variables, so its variables can not be
+-- built late like that: they have to be in the pools. But its record can still keep its
+-- fields as types (TypeRec1), with the variables that stand for the arguments of the alias.
+-- Unify.fieldVariable builds the ones it looks at, with the rank of the record, and hands
+-- them to the solver, which puts them in the current pool (Solve.introduceVars).
+--
+-- An alias has to use all its type variables, so the arguments are all there is to look at
+-- in such a record to adjust its rank, to copy it, or to look for a cycle in it. When some
+-- fields are taken away (Unify.unifyTypeExt) that is made true again with onlyUsed.
 
 
 
@@ -102,10 +117,7 @@ toContent args tipe =
       Alias h n m argVars aliased (later (toVariableIn argVars body))
 
     I.TRecord (F.Fields order fields) ->
-      Structure $
-        if A.isEmpty args
-          then ClosedRec1 order fields
-          else Record1 order (NEM.map lazily fields)
+      Structure (TypeRec1 order args fields)
 
     I.TExtRec (F.Fields order fields) ext ->
       Structure (ExtRec1 order (NEM.map lazily fields) (T.get ext args))
@@ -119,7 +131,90 @@ toContent args tipe =
           z:zs -> later (fresh (toFunction y z zs))
 
 
-{-| The fields of a ClosedRec1, for when it is compared with all the fields of another
+
+-- BUILD
+
+
+{-| The variables of a type over the variables in `args`. The ones it makes that can hold a
+type variable are made with `register`, so they get a rank and are in a pool.
+-}
+build :: (Content -> IO Variable) -> A.Array Variable -> I.Type -> IO Variable
+build register args =
+    go
+  where
+    go tipe =
+      case tipe of
+        I.TLambda x y ys ->
+          do  z  <- go x
+              zs <- goLambda y ys
+              register (Structure (Fun1 z zs))
+
+        I.TVar index ->
+          return (T.get index args)
+
+        I.TType h n m xs ->
+          do  argVars <- A.traverseIO go xs
+              register (Structure (App1 h n m argVars))
+
+        I.TAlias h n m xs aliased@(I.Aliased t) ->
+          if isClosed tipe
+            then toVariable tipe
+            else
+              do  argVars  <- A.traverseIO go xs
+                  aliasVar <-
+                    case t of
+                      I.TRecord (F.Fields order fields) -> register (Structure (TypeRec1 order argVars fields))
+                      _                                 -> build register argVars t
+                  register (Alias h n m argVars aliased aliasVar)
+
+        I.TUnit ->
+          register (Structure Unit1)
+
+        I.TPair a b ->
+          do  aVar <- go a
+              bVar <- go b
+              register (Structure (Pair1 aVar bVar))
+
+        I.TTriple a b c ->
+          do  aVar <- go a
+              bVar <- go b
+              cVar <- go c
+              register (Structure (Triple1 aVar bVar cVar))
+
+        I.TEmpty ->
+          register (Structure Empty1)
+
+        I.TRecord (F.Fields order dict) ->
+          do  fieldVars <- NEM.traverse go dict
+              register (Structure (Record1 order fieldVars))
+
+        I.TExtRec (F.Fields order dict) ext ->
+          do  fieldVars <- NEM.traverse go dict
+              let extVar = T.get ext args
+              register (Structure (ExtRec1 order fieldVars extVar))
+
+    goLambda x xs =
+      case xs of
+        []   -> go x
+        y:ys ->
+          do  z  <- go x
+              zs <- goLambda y ys
+              register (Structure (Fun1 z zs))
+
+
+{-| Variables that are only read, to show a type in an error message, so they have no use for
+a rank or a pool.
+-}
+toReadOnly :: A.Array Variable -> I.Type -> IO Variable
+toReadOnly =
+  build fresh
+
+
+
+-- RECORDS
+
+
+{-| The fields of a TypeRec1 without arguments, for when it is compared with all the fields of another
 record.
 -}
 openRecord :: NEM.Map N.Name I.Type -> NEM.Map N.Name Variable
@@ -133,6 +228,41 @@ have the same fields without comparing any.
 isSameRecord :: NEM.Map N.Name I.Type -> NEM.Map N.Name I.Type -> Bool
 isSameRecord !fields1 !fields2 =
   isTrue# (reallyUnsafePtrEquality# fields1 fields2)
+
+
+{-| The arguments for a record with these fields. The ones no field uses are replaced by a type
+without type variables: `{ r | send : String -> r }` can be the record that `send : String
+-> msg` is taken from, with r the other fields. If that still had msg, it would be a type
+that contains itself.
+-}
+onlyUsed :: NEM.Map N.Name I.Type -> A.Array Variable -> IO (A.Array Variable)
+onlyUsed fields args =
+    if and used then return args
+    else if or used then A.fromList <$> sequence (zipWith keep used vars)
+    else return A.empty
+  where
+    vars = A.toList args
+    used = zipWith (\i _ -> NEM.any (mentions (T.Index i)) fields) [0..] vars
+
+    keep isUsed var =
+      if isUsed then return var else fresh (Structure Unit1)
+
+
+mentions :: T.Index -> I.Type -> Bool
+mentions index tipe =
+  case tipe of
+    I.TLambda x y ys    -> go x || go y || any go ys
+    I.TVar i            -> i == index
+    I.TType  _ _ _ xs   -> A.foldr (\x rest -> go x || rest) False xs
+    I.TAlias _ _ _ xs _ -> A.foldr (\x rest -> go x || rest) False xs
+    I.TUnit             -> False
+    I.TPair   a b       -> go a || go b
+    I.TTriple a b c     -> go a || go b || go c
+    I.TEmpty            -> False
+    I.TRecord fs        -> F.any go fs
+    I.TExtRec fs i      -> i == index || F.any go fs
+  where
+    go = mentions index
 
 
 fresh :: Content -> IO Variable

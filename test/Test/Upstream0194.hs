@@ -368,6 +368,105 @@ suite =
             |])
           ]
 
+    , -- Not an upstream bug: 0.19.4 compiles this. The records of aliases with type variables keep
+      -- their fields as types (TypeRec1 in Type.Closed), and these are the uses where that could
+      -- give another answer: r is what msg stands for, a let that has to stay general, and a
+      -- record field used with the rank of an outer let.
+      scope "records of aliases with type variables" $
+        compiles "alias-records"
+          [ ("src/Main.elm", [text|
+              module Main exposing (exts, general, outer, rest, run, same, self, swap)
+
+              type alias T msg =
+                  { send : String -> msg, name : String, n : Int, more : List msg }
+
+              type alias One msg =
+                  { send : String -> msg, name : String }
+
+              type alias Two a b =
+                  { x : a, y : b, z : Int }
+
+              type alias Same a =
+                  Two a a
+
+              type alias Named r =
+                  { r | name : String }
+
+              take : { r | send : String -> r } -> r
+              take x =
+                  x.send "a"
+
+              self : One { name : String } -> { name : String }
+              self one =
+                  take one
+
+              first : { r | x : r } -> r
+              first r =
+                  r.x
+
+              rest : Two { y : Int, z : Int } Int -> { y : Int, z : Int }
+              rest two =
+                  first two
+
+              make : (String -> msg) -> T msg
+              make f =
+                  { send = f, name = "", n = 0, more = [ f "" ] }
+
+              general =
+                  let
+                      t =
+                          make (\_ -> [])
+                  in
+                  ( { t | n = 2 }, 1 :: t.send "x", "a" :: t.send "y" )
+
+              run : T msg -> (T msg -> a) -> ( a, Int )
+              run t f =
+                  let
+                      k =
+                          let
+                              q =
+                                  { t | n = 3 }
+                          in
+                          f q
+
+                      g =
+                          \y -> { t | name = y }
+                  in
+                  ( k, (g "a").n )
+
+              outer x =
+                  let
+                      a : Two Int b -> b
+                      a t =
+                          t.y
+
+                      b r =
+                          let
+                              c =
+                                  r.x
+                          in
+                          ( a r, c + x )
+                  in
+                  b
+
+              swap : Two a b -> Two b a
+              swap t =
+                  { x = t.y, y = t.x, z = t.z }
+
+              same : Same a -> Two a a -> List (Same a)
+              same a b =
+                  [ a, b, swap a, { x = a.x, y = b.y, z = a.z } ]
+
+              name : Named { a | n : Int } -> String
+              name e =
+                  e.name ++ String.fromInt e.n
+
+              exts : T msg -> String
+              exts t =
+                  name t
+            |])
+          ]
+
     , -- reported upstream by someone else; eriktim/elm-protocol-buffers 1.2.0 uses it
       scope "an alias of the empty record has a constructor, in its module and imported" $
         compiles "empty-record-ctor"

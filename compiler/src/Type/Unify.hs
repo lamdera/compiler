@@ -1,11 +1,13 @@
 {-# LANGUAGE BangPatterns, MagicHash, Rank2Types, UnboxedTuples #-}
 module Type.Unify
   ( Answer(..)
+  , Vars(..)
   , unify
   )
   where
 
 
+import Data.IORef (newIORef, modifyIORef', readIORef) -- @LAMDERA
 import Data.Map.Internal (Map(Tip,Bin))
 import qualified Data.Map.Strict as Map
 import qualified Data.NonEmptyMap as NEM
@@ -34,22 +36,33 @@ import qualified Type.UnionFind as UF
 
 
 data Answer
-  = Ok [Variable]
-  | Err [Variable] Err.Type Err.Type
+  = Ok Vars
+  | Err Vars Err.Type Err.Type
+
+
+{-| @LAMDERA the variables a unification made: the ones upstream makes, which the solver
+introduces at the current rank, and the ones of record fields it looked at
+(fieldVariable), which keep the rank they have, see Solve.introduceVars.
+-}
+data Vars =
+  Vars
+    { _fresh :: [Variable]
+    , _expanded :: [Variable]
+    }
 
 
 unify :: Variable -> Variable -> IO Answer
 unify v1 v2 =
   case guardedUnify v1 v2 of
     Unify k ->
-      k [] onSuccess $ \vars () ->
+      k (Vars [] []) onSuccess $ \vars () ->
         do  t1 <- Type.toErrorType v1
             t2 <- Type.toErrorType v2
             UF.union v1 v2 errorDescriptor
             return (Err vars t1 t2)
 
 
-onSuccess :: [Variable] -> () -> IO Answer
+onSuccess :: Vars -> () -> IO Answer
 onSuccess vars () =
   return (Ok vars)
 
@@ -236,7 +249,7 @@ unifyFlexWithStructure context (T.Var _ con) flatType content =
         T.Number     -> mismatch
 
     -- @LAMDERA
-    ClosedRec1 _ _ ->
+    TypeRec1 _ _ _ ->
       case con of
         T.Any        -> merge context content
         T.Comparable -> mismatch
@@ -350,7 +363,7 @@ standsForVariable content =
       else standsForVariable . _content =<< UF.get v
 
 
-unifyArgs :: [Variable] -> A.Array Variable -> A.Array Variable -> ([Variable] -> () -> IO r) -> ([Variable] -> () -> IO r) -> IO r
+unifyArgs :: Vars -> A.Array Variable -> A.Array Variable -> (Vars -> () -> IO r) -> (Vars -> () -> IO r) -> IO r
 unifyArgs variables (A.Array sa1) (A.Array sa2) ok err =
   if isTrue# (len1 ==# len2)
   then go variables 0# len1 ok
@@ -438,28 +451,45 @@ unifyStruct context flatType content otherContent =
 
         -- @LAMDERA see Type.Closed. Only the fields the other record names get a variable,
         -- unless it names all of them.
-        (ClosedRec1 _ fields1, ClosedRec1 _ fields2) ->
+        (TypeRec1 _ args1 fields1, TypeRec1 _ args2 fields2) ->
             if Closed.isSameRecord fields1 fields2
-            then merge context content
-            else unifyRecord context (Closed.openRecord fields1) content (Closed.openRecord fields2)
+            then
+              Unify $ \vars ok err ->
+                let
+                  ok1 vars1 () =
+                    case merge context content of
+                      Unify k ->
+                        k vars1 ok err
+                in
+                unifyArgs vars args1 args2 ok1 err
+            else
+              do  fs1 <- openRecord (_firstDesc context) args1 fields1
+                  fs2 <- openRecord (_secondDesc context) args2 fields2
+                  unifyRecord context fs1 content fs2
 
-        (ClosedRec1 _ fields1, Record1 _ fields2) ->
-            unifyRecord context (Closed.openRecord fields1) content fields2
+        (TypeRec1 _ args1 fields1, Record1 _ fields2) ->
+            do  fs1 <- openRecord (_firstDesc context) args1 fields1
+                unifyRecord context fs1 content fields2
 
-        (Record1 _ fields1, ClosedRec1 _ fields2) ->
-            unifyRecord context fields1 content (Closed.openRecord fields2)
+        (Record1 _ fields1, TypeRec1 _ args2 fields2) ->
+            do  fs2 <- openRecord (_secondDesc context) args2 fields2
+                unifyRecord context fields1 content fs2
 
-        (ClosedRec1 _ fields1, ExtRec1 _ fields2 ext2) ->
+        (TypeRec1 _ args1 fields1, ExtRec1 _ fields2 ext2) ->
             do  flat2 <- flatten fields2 ext2
                 case flat2 of
-                  Record fs   -> unifyRecord context (Closed.openRecord fields1) content fs
-                  ExtRec fs e -> unifyClosedExt context fields1 content fs e
+                  ExtRec fs e -> unifyTypeExt context args1 fields1 content fs e
+                  Record fs   ->
+                    do  fs1 <- openRecord (_firstDesc context) args1 fields1
+                        unifyRecord context fs1 content fs
 
-        (ExtRec1 _ fields1 ext1, ClosedRec1 _ fields2) ->
+        (ExtRec1 _ fields1 ext1, TypeRec1 _ args2 fields2) ->
             do  flat1 <- flatten fields1 ext1
                 case flat1 of
-                  Record fs   -> unifyRecord (reorient context) (Closed.openRecord fields2) otherContent fs
-                  ExtRec fs e -> unifyClosedExt (reorient context) fields2 otherContent fs e
+                  ExtRec fs e -> unifyTypeExt (reorient context) args2 fields2 otherContent fs e
+                  Record fs   ->
+                    do  fs2 <- openRecord (_secondDesc context) args2 fields2
+                        unifyRecord (reorient context) fs2 otherContent fs
 
         (Pair1 a b, Pair1 x y) ->
             do  subUnify a x
@@ -563,18 +593,19 @@ unifyRecExt context fields1 content partial2 ext2 =
 
 
 
--- @LAMDERA UNIFY CLOSED RECORD WITH EXTENSIBLE RECORD
+-- @LAMDERA UNIFY RECORD OF TYPES WITH EXTENSIBLE RECORD
 --
 -- What unifyRecExt does, looking up each field of the extensible record rather than walking
--- the closed one, which can have thousands. See Type.Closed.
+-- the record of types, which can have thousands. See Type.Closed.
 
 
-unifyClosedExt :: Context -> NEM.Map N.Name I.Type -> Content -> NEM.Map N.Name Variable -> Variable -> Unify ()
-unifyClosedExt context fields1 content partial2 ext2 =
+unifyTypeExt :: Context -> A.Array Variable -> NEM.Map N.Name I.Type -> Content -> NEM.Map N.Name Variable -> Variable -> Unify ()
+unifyTypeExt context args1 fields1 content partial2 ext2 =
   do  isGood <- loop True (NEM.toList partial2)
       if isGood
         then
-          do  ext1 <- fresh context (Structure rest)
+          do  rest <- io getRest
+              ext1 <- fresh context (Structure rest)
               subUnify ext1 ext2
               merge context content
         else
@@ -591,16 +622,52 @@ unifyClosedExt context fields1 content partial2 ext2 =
               loop False others
 
             Just tipe ->
-              do  actual <- io (Closed.toVariable tipe)
+              do  actual <- fieldVariable (_firstDesc context) args1 tipe
                   isSame <- unifyField actual expected
                   loop (isGood && isSame) others
 
-    rest =
+    getRest =
       if NEM.size fields1 == NEM.size partial2
-      then Empty1
-      else ClosedRec1 order (NEM.unsafeDiff fields1 partial2)
+      then return Empty1
+      else
+        do  let others = NEM.unsafeDiff fields1 partial2
+            args <-
+              if all isClosedField (NEM.toList partial2)
+              then return args1
+              else Closed.onlyUsed others args1
+            return (TypeRec1 order args others)
+
+    isClosedField (name, _) =
+      maybe True Closed.isClosed (NEM.lookup name fields1)
 
     !(F.Order order) = F.unordered
+
+
+{-| The variable of a field of a TypeRec1. It has the rank of the record, as it would have if
+it had been built with it.
+-}
+fieldVariable :: Descriptor -> A.Array Variable -> I.Type -> Unify Variable
+fieldVariable (Descriptor _ rank _ _) args tipe =
+  if Closed.isClosed tipe
+  then io (Closed.toVariable tipe)
+  else
+    Unify $ \vars ok _ ->
+      do  created <- newIORef (_expanded vars)
+          let
+            register_ content =
+              do  var <- UF.fresh (Descriptor content rank noMark Nothing)
+                  modifyIORef' created (var:)
+                  return var
+          var <- Closed.build register_ args tipe
+          expanded <- readIORef created
+          ok (vars { _expanded = expanded }) var
+
+
+openRecord :: Descriptor -> A.Array Variable -> NEM.Map N.Name I.Type -> Unify (NEM.Map N.Name Variable)
+openRecord desc args fields =
+  if A.isEmpty args
+  then return (Closed.openRecord fields)
+  else NEM.traverse (fieldVariable desc args) fields
 
 
 
@@ -683,19 +750,18 @@ data FlatRecord
 
 flatten :: NEM.Map N.Name Variable -> Variable -> Unify FlatRecord
 flatten fields variable =
-  Unify $ \vars ok _ ->
-    ok vars =<< flattenHelp fields variable
+  flattenHelp fields variable
 
 
-flattenHelp :: NEM.Map N.Name Variable -> Variable -> IO FlatRecord
+flattenHelp :: NEM.Map N.Name Variable -> Variable -> Unify FlatRecord
 flattenHelp fields variable =
-  do  (Descriptor content _ _ _) <- UF.get variable
+  do  desc@(Descriptor content _ _ _) <- io (UF.get variable)
       case content of
         Structure t ->
           case t of
             Empty1         -> return $ Record fields
             Record1 _ fs   -> return $ Record (NEM.union fields fs)
-            ClosedRec1 _ fs -> return $ Record (NEM.union fields (Closed.openRecord fs)) -- @LAMDERA
+            TypeRec1 _ xs fs -> Record . NEM.union fields <$> openRecord desc xs fs -- @LAMDERA
             ExtRec1 _ fs e -> flattenHelp (NEM.union fields fs) e
             App1 _ _ _ _   -> return $ ExtRec fields variable
             Fun1 _ _       -> return $ ExtRec fields variable
@@ -715,7 +781,7 @@ flattenHelp fields variable =
 
 newtype Unify a =
   Unify (forall r.
-    [Variable] -> ([Variable] -> a -> IO r) -> ([Variable] -> () -> IO r) -> IO r
+    Vars -> (Vars -> a -> IO r) -> (Vars -> () -> IO r) -> IO r
   )
 
 
@@ -723,7 +789,7 @@ register :: Descriptor -> Unify Variable
 register desc =
   Unify $ \vars ok _ ->
     do  var <- UF.fresh desc
-        ok (var:vars) var
+        ok (vars { _fresh = var : _fresh vars }) var
 
 
 mismatch :: Unify a

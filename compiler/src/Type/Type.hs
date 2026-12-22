@@ -165,7 +165,11 @@ variableToType registry =
         Pair1   a b    -> I.TPair   <$> go a <*> go b
         Triple1 a b c  -> I.TTriple <$> go a <*> go b <*> go c
         Record1 o fs   -> I.TRecord . F.Fields o <$> NEM.traverse go fs
-        ClosedRec1 o fs -> pure $ I.TRecord (F.Fields o fs) -- @LAMDERA
+        TypeRec1 o xs fs ->
+          -- @LAMDERA the fields are types already, over the arguments
+          if A.isEmpty xs
+            then pure $ I.TRecord (F.Fields o fs)
+            else (\args -> I.dealias args (I.Aliased (I.TRecord (F.Fields o fs)))) <$> A.traverseIO go xs
         ExtRec1 o fs e -> goExtRec  . F.Fields o <$> NEM.traverse go fs <*> go e
 
     goFunction a b =
@@ -241,7 +245,7 @@ variableToErrorType =
         Triple1 a b c  -> Err.Triple <$> go a <*> go b <*> go c
         Empty1         -> return Err.Empty
         Record1 o fs   -> Err.Record . F.Fields o <$> NEM.traverse go fs
-        ClosedRec1 o fs -> Err.Record . F.Fields o <$> NEM.traverse go (Closed.openRecord fs) -- @LAMDERA
+        TypeRec1 o xs fs -> Err.Record . F.Fields o <$> NEM.traverse (\t -> go =<< Closed.toReadOnly xs t) fs -- @LAMDERA
         ExtRec1 o fs e -> goExtRec . F.Fields o <$> NEM.traverse go fs <*> go e
 
     goFunction a b =
@@ -419,7 +423,7 @@ gatherNames =
             Triple1 a b c  -> go a *> go b *> go c
             Empty1         -> pure ()
             Record1 _ fs   -> NEM.traverse_ go fs
-            ClosedRec1 _ _ -> pure () -- @LAMDERA
+            TypeRec1 _ xs _ -> A.traverse_ go xs -- @LAMDERA
             ExtRec1 _ fs e -> go e *> NEM.traverse_ go fs
 
     goRigid var variable =

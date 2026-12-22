@@ -82,11 +82,11 @@ solve env rank pools state constraint =
           answer <- Unify.unify actual expected
           case answer of
             Unify.Ok vars ->
-              do  introduce rank pools vars
+              do  introduceVars rank pools vars
                   return state
 
             Unify.Err vars actualType expectedType ->
-              do  introduce rank pools vars
+              do  introduceVars rank pools vars
                   return $ addError state $
                     Error.BadExpr region category actualType $
                       Error.typeReplace expectation expectedType
@@ -97,11 +97,11 @@ solve env rank pools state constraint =
           answer <- Unify.unify actual expected
           case answer of
             Unify.Ok vars ->
-              do  introduce rank pools vars
+              do  introduceVars rank pools vars
                   return state
 
             Unify.Err vars actualType expectedType ->
-              do  introduce rank pools vars
+              do  introduceVars rank pools vars
                   return $ addError state $
                     Error.BadExpr region (Error.Local name) actualType $
                       Error.typeReplace expectation expectedType
@@ -112,11 +112,11 @@ solve env rank pools state constraint =
           answer <- Unify.unify actual expected
           case answer of
             Unify.Ok vars ->
-              do  introduce rank pools vars
+              do  introduceVars rank pools vars
                   return state
 
             Unify.Err vars actualType expectedType ->
-              do  introduce rank pools vars
+              do  introduceVars rank pools vars
                   return $ addError state $
                     Error.BadExpr region (Error.Foreign name) actualType $
                       Error.typeReplace expectation expectedType
@@ -127,11 +127,11 @@ solve env rank pools state constraint =
           answer <- Unify.unify actual expected
           case answer of
             Unify.Ok vars ->
-              do  introduce rank pools vars
+              do  introduceVars rank pools vars
                   return state
 
             Unify.Err vars actualType expectedType ->
-              do  introduce rank pools vars
+              do  introduceVars rank pools vars
                   return $ addError state $
                     Error.BadExpr region (Error.Operator op) actualType $
                       Error.typeReplace expectation expectedType
@@ -142,11 +142,11 @@ solve env rank pools state constraint =
           answer <- Unify.unify actual expected
           case answer of
             Unify.Ok vars ->
-              do  introduce rank pools vars
+              do  introduceVars rank pools vars
                   return state
 
             Unify.Err vars actualType expectedType ->
-              do  introduce rank pools vars
+              do  introduceVars rank pools vars
                   return $ addError state $
                     Error.BadPattern region category actualType
                       (Error.ptypeReplace expectation expectedType)
@@ -361,7 +361,7 @@ adjustRankContent youngMark visitMark groupRank content =
         Triple1 a b c  -> step a =<< step b =<< go c
         Empty1         -> return outermostRank -- THEORY: an empty record never needs to get generalized
         Record1 _ fs   -> NEM.foldrM step outermostRank fs
-        ClosedRec1 _ _ -> return outermostRank -- @LAMDERA
+        TypeRec1 _ xs _ -> A.foldlM step outermostRank xs -- @LAMDERA its fields use every argument
         ExtRec1 _ fs e -> step e =<< NEM.foldrM step outermostRank fs
   where
     go = adjustRank youngMark visitMark groupRank
@@ -370,6 +370,18 @@ adjustRankContent youngMark visitMark groupRank content =
 
 
 -- REGISTER VARIABLES
+
+
+-- @LAMDERA the variables a unification made, see Type.Unify.Vars. The variables of a
+-- record's fields go in the current pool with the rank of the record: introducing them at
+-- the current rank could raise the rank of an older variable they were merged into, which
+-- then escapes generalization.
+introduceVars :: Rank -> Pools.Pools -> Unify.Vars -> IO ()
+introduceVars rank pools (Unify.Vars fresh expanded) =
+  do  case expanded of
+        [] -> return ()
+        _  -> Pools.modify rank (expanded++) pools
+      introduce rank pools fresh
 
 
 introduce :: Rank -> Pools.Pools -> [Variable] -> IO ()
@@ -460,65 +472,13 @@ annotationToVariable rank pools (I.Forall freeVars tipe) =
 --
 
 
+-- @LAMDERA the rest of it is in Type.Closed (build), as Type.Unify builds the types of fields
+-- the same way when it reads one.
+
+
 annotationToVar :: Rank -> Pools.Pools -> A.Array Variable -> I.Type -> IO Variable
 annotationToVar rank pools flexVars =
-    go
-  where
-    go tipe =
-      case tipe of
-        I.TLambda x y ys ->
-          do  z  <- go x
-              zs <- goLambda y ys
-              register rank pools (Structure (Fun1 z zs))
-
-        I.TVar index ->
-          return (T.get index flexVars)
-
-        I.TType h n m args ->
-          do  argVars <- A.traverseIO go args
-              register rank pools (Structure (App1 h n m argVars))
-
-        I.TAlias h n m args aliased@(I.Aliased t) ->
-          if Closed.isClosed tipe
-            then Closed.toVariable tipe -- @LAMDERA see Type.Closed
-            else
-              do  argVars  <- A.traverseIO go args
-                  aliasVar <- annotationToVar rank pools argVars t
-                  register rank pools (Alias h n m argVars aliased aliasVar)
-
-        I.TUnit ->
-          register rank pools (Structure Unit1)
-
-        I.TPair a b ->
-          do  aVar <- go a
-              bVar <- go b
-              register rank pools (Structure (Pair1 aVar bVar))
-
-        I.TTriple a b c ->
-          do  aVar <- go a
-              bVar <- go b
-              cVar <- go c
-              register rank pools (Structure (Triple1 aVar bVar cVar))
-
-        I.TEmpty ->
-          register rank pools (Structure Empty1)
-
-        I.TRecord (F.Fields order dict) ->
-          do  fieldVars <- NEM.traverse go dict
-              register rank pools (Structure (Record1 order fieldVars))
-
-        I.TExtRec (F.Fields order dict) ext ->
-          do  fieldVars <- NEM.traverse go dict
-              let extVar = T.get ext flexVars
-              register rank pools (Structure (ExtRec1 order fieldVars extVar))
-
-    goLambda x xs =
-      case xs of
-        []   -> go x
-        y:ys ->
-          do  z  <- go x
-              zs <- goLambda y ys
-              register rank pools (Structure (Fun1 z zs))
+  Closed.build (register rank pools) flexVars
 
 
 
@@ -614,7 +574,7 @@ restoreContent content =
         Triple1 a b c  -> restore a >> restore b >> restore c
         Empty1         -> return ()
         Record1 _ fs   -> NEM.traverse_ restore fs
-        ClosedRec1 _ _ -> return () -- @LAMDERA
+        TypeRec1 _ xs _ -> A.traverse_ restore xs -- @LAMDERA
         ExtRec1 _ fs e -> NEM.traverse_ restore fs >> restore e
 
 
@@ -632,6 +592,6 @@ traverseFlatType go flatType =
     Triple1 a b c  -> liftM3 Triple1 (go a) (go b) (go c)
     Empty1         -> return Empty1
     Record1 o fs   -> liftM  (Record1 o) (NEM.traverse go fs)
-    ClosedRec1 _ _ -> return flatType -- @LAMDERA
+    TypeRec1 o xs fs -> liftM (\ys -> TypeRec1 o ys fs) (A.traverseIO go xs) -- @LAMDERA
     ExtRec1 o fs e -> liftM2 (ExtRec1 o) (NEM.traverse go fs) (go e)
 

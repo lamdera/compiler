@@ -1,4 +1,4 @@
-{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE BangPatterns, OverloadedStrings #-}
 
 module Test.CompilePerf where
 
@@ -13,6 +13,7 @@ went wrong while getting there, and the ones that keep it lazy.
 import qualified Data.Map as Map
 import qualified Data.Text as T
 import qualified System.Directory as Dir
+import qualified System.Mem as Mem
 import System.FilePath ((</>))
 
 import EasyTest
@@ -21,6 +22,7 @@ import Test.Helpers
 
 import qualified Array as A
 import qualified AST.Prim.Fields as F
+import qualified AST.Prim.TypeIndex as TI
 import qualified AST.Prim.TypeMask as M
 import qualified Data.NonEmptyMap as NEM
 import qualified Elm.ModuleName as ModuleName
@@ -73,6 +75,71 @@ suite = tests
       access <- io $ recordWith "missing"
       answer <- io $ Unify.unify record access
       expect (not (isOk answer))
+
+  , scope "reading a field of a record with type variables does not look at the others" $ do
+      msg <- io Type.mkFlexAny
+      record <- io $ mention msg (bigOpenRecord [("other", error "looked at a field that is not read")])
+      access <- io $ recordWith "read"
+      answer <- io $ Unify.unify record access
+      expect (isOk answer)
+
+  , scope "two uses of a record with type variables compare the arguments, not the fields" $ do
+      let I.TAlias _ _ _ _ (I.Aliased body) = bigOpenRecord [("other", error "looked at a field to compare a record with itself")]
+          !(I.TRecord (F.Fields order fields)) = body
+          use arg = UF.fresh $ Type.Descriptor (Type.Structure (Type.TypeRec1 order (A.from1 arg) fields)) Type.outermostRank Type.noMark Nothing
+      msg <- io Type.mkFlexAny
+      int <- io $ Closed.toVariable intType
+      unit <- io $ Closed.toVariable I.TUnit
+      asInt <- io $ use int
+      asMsg <- io $ use msg
+      same <- io $ Unify.unify asMsg asInt
+      expect (isOk same)
+      -- msg is Int now
+      different <- io $ Unify.unify msg unit
+      expect (not (isOk different))
+
+  , scope "two uses of a record with type variables and other arguments do not match" $ do
+      -- a mismatch shows both records, so this one looks at every field
+      int <- io $ Closed.toVariable intType
+      unit <- io $ Closed.toVariable I.TUnit
+      let big = bigOpenRecord [("other", intType)]
+      asInt <- io $ mention int big
+      asUnit <- io $ mention unit big
+      answer <- io $ Unify.unify asInt asUnit
+      expect (not (isOk answer))
+
+  , scope "the other fields only keep the arguments they use" $ do
+      -- after `{ r | send : a }` took the only field that has msg, r must not have msg: r can
+      -- be what msg stands for
+      msg <- io Type.mkFlexAny
+      int <- io Type.mkFlexAny
+      let fields = NEM.fromList ("name", intType) [("n", I.TVar (TI.Index 1))]
+      args <- io $ Closed.onlyUsed fields (A.from2 msg int)
+      expectEqual 2 (A.size args)
+      sameInt <- io $ UF.equivalent int (A.get 1 args)
+      expect sameInt
+      sameMsg <- io $ UF.equivalent msg (A.get 0 args)
+      expect (not sameMsg)
+      none <- io $ Closed.onlyUsed (NEM.singleton "name" intType) (A.from2 msg int)
+      expect (A.isEmpty none)
+
+  , scope "benchmark: 1,000 uses of a record of 8,000 fields with a type variable" $ do
+      -- `type alias Translations msg = { ... }` as an argument of many functions, each reading
+      -- one field. Building the whole record for each use allocates gigabytes, this takes a few
+      -- megabytes. Allocation rather than time, as it is the same on every run.
+      let big = bigOpenRecord [ (N.fromChars ("k" ++ show i), intType) | i <- [1 .. 8000 :: Int] ]
+          use _ = do
+            msg <- Type.mkFlexAny
+            record <- mention msg big
+            access <- recordWith "k4000"
+            isOk <$> Unify.unify record access
+      _ <- io $ use (0 :: Int)
+      before <- io Mem.getAllocationCounter
+      answers <- io $ mapM use [1 .. 1000 :: Int]
+      expect (and answers)
+      after <- io Mem.getAllocationCounter
+      let megabytes = fromIntegral (before - after) `div` (1024 * 1024) :: Int
+      if megabytes < 100 then ok else crash ("allocated " ++ show megabytes ++ "MB")
 
   , scope "an alias inside an alias body keeps the argument of each use" $
       -- `Html a` inside `Wrap a` is written with a type variable, so the same written
@@ -212,6 +279,21 @@ bigRecord :: I.Type -> I.Type
 bigRecord other =
   I.TAlias (ModuleName.Canonical Pkg.dummyName "Main") "Big" M.record A.empty $
     I.Aliased (I.TRecord (F.fromUnordered (NEM.fromList ("read", intType) [("other", other)])))
+
+
+-- `type alias BigOpen msg = { read : Int, send : msg, ... }`, used as `BigOpen msg`
+bigOpenRecord :: [(N.Name, I.Type)] -> I.Type
+bigOpenRecord others =
+  I.TAlias (ModuleName.Canonical Pkg.dummyName "Main") "BigOpen" M.record (A.from1 (I.TVar (TI.Index 0))) $
+    I.Aliased (I.TRecord (F.fromUnordered (NEM.fromList ("read", intType) (("send", I.TVar (TI.Index 0)) : others))))
+
+
+-- a use of a type in an annotation, with its type variable
+mention :: Type.Variable -> I.Type -> IO Type.Variable
+mention msg =
+  Closed.build
+    (\content -> UF.fresh (Type.Descriptor content Type.outermostRank Type.noMark Nothing))
+    (A.from1 msg)
 
 
 -- the record itself, built again
