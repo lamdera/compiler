@@ -34,7 +34,11 @@ class XMLHttpRequest {
         this.response = this.responseType === 'arraybuffer' ? await r.arrayBuffer() : await r.text()
         if (!this.aborted) this.fire('load')
       })
-      .catch(() => { if (!this.aborted) this.fire('error') })
+      .catch((e) => {
+        // the worker runs inside fire('load'): a crash there is not a failed request
+        if (this.response !== undefined) { console.error('WORKER CRASHED', e); process.exit(3) }
+        if (!this.aborted) this.fire('error')
+      })
   }
 }
 globalThis.XMLHttpRequest = XMLHttpRequest
@@ -46,6 +50,12 @@ let pending = null
 let captures = Object.create(null)
 const app = { fns: { getModel: () => ({ fem: { message: 'the frontend model' }, bem: { message: 'the backend model' }, nodeType: { $: 'Leader' } }) } }
 
+// Not from inside the worker's request: when that follows a file it fetched, the worker
+// does not listen for the answer until it is done, and would wait for it forever.
+function respond(answer) {
+  Promise.resolve().then(() => worker.ports.receiveFromJavaScriptPort.send(answer))
+}
+
 // As in extra/elm-pkg-js/repl.js, including its direct eval.
 function interpret(code) {
   code = code.replace(
@@ -54,9 +64,9 @@ function interpret(code) {
   )
   try {
     const evalResult = eval(code + '\n_result;')
-    worker.ports.receiveFromJavaScriptPort.send([true, evalResult])
+    respond([true, evalResult])
   } catch (error) {
-    worker.ports.receiveFromJavaScriptPort.send([false, error.message])
+    respond([false, error.message])
   }
 }
 
@@ -74,7 +84,7 @@ function start(payload) {
     flags:
       [ ['mountPrefix', '/_c/', '']
       , ['mountLocal', '.', '.']
-      , ['mountLocal', '~/.elm', '.elm']
+      , ['mountLocal', '~/.elm', '<elm-home>']
       , ['srcDir', 'elm-stuff/lamdera', '']
       , ['start', payload, '']
       ],

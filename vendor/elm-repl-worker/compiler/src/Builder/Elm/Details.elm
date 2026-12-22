@@ -9,6 +9,7 @@ module Builder.Elm.Details exposing
   , loadObjects
   , loadInterfaces
   , verifyInstall
+  , compilerElmo
   --
   , GlobalState
   , LocalState
@@ -539,6 +540,17 @@ never written.
 compilerArtifactsName : String
 compilerArtifactsName =
   "artifacts.x.dat"
+
+
+{-| @LAMDERA The .elmo the Lamdera compiler wrote for a project's module, in
+elm-stuff/lamdera-<...>/, the version being the one in compilerArtifactsName. -}
+compilerElmo : FilePath -> ModuleName.Raw -> FilePath
+compilerElmo root name =
+  Dir.addNames root
+    [ "elm-stuff"
+    , compilerArtifactsName |> String.dropLeft (String.length "artifacts.") |> String.dropRight (String.length ".dat")
+    , ModuleName.toHyphenName name ++ ".elmo"
+    ]
 
 
 {-| @LAMDERA What this worker writes when it has to compile a package itself. Those

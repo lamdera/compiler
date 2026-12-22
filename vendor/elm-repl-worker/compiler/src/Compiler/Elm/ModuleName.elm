@@ -15,6 +15,7 @@ module Compiler.Elm.ModuleName exposing
   , virtualDom
   , jsonDecode, jsonEncode
   , webgl, texture
+  , bytes, lamderaWire3
   --
   , getPackage, getModule
   , Comparable, bComparable
@@ -195,6 +196,16 @@ maybe = Canonical Pkg.core Name.maybe
 
 result : Canonical
 result = Canonical Pkg.core Name.result
+
+
+-- @LAMDERA
+
+bytes : Canonical
+bytes = Canonical (Pkg.fromComparable ( "elm", "bytes" )) "Bytes"
+
+
+lamderaWire3 : Canonical
+lamderaWire3 = Canonical (Pkg.fromComparable ( "lamdera", "codecs" )) "Lamdera.Wire3"
 
 
 list : Canonical

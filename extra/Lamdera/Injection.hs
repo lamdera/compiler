@@ -15,6 +15,7 @@ import qualified System.Directory as Dir
 import qualified Data.ByteString.Builder as B
 import qualified Data.ByteString as BS
 import Language.Haskell.TH (runIO)
+import qualified Language.Haskell.TH.Syntax
 import Data.FileEmbed (bsToExp)
 import Data.Monoid (mconcat)
 import System.FilePath ((</>), takeDirectory)
@@ -661,7 +662,9 @@ esbuildIncluder root esbuildPath includesPath = do
 
 precompiledLamderaLiveElmPkgJs :: [(String, BS.ByteString)]
 precompiledLamderaLiveElmPkgJs =
-  [ ("repl", $(bsToExp =<< runIO (Lamdera.Relative.readByteString "extra/elm-pkg-js/repl.js")))
+  -- addDependentFile: without it GHC doesn't rebuild this module when only the JS changed
+  [ ("repl", $(do  Language.Haskell.TH.Syntax.addDependentFile "extra/elm-pkg-js/repl.js"
+                   bsToExp =<< runIO (Lamdera.Relative.readByteString "extra/elm-pkg-js/repl.js")))
   ]
 
 
