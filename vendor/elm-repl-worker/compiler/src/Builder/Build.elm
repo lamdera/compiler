@@ -32,6 +32,7 @@ import Compiler.Data.OneOrMore as OneOrMore
 import Compiler.Elm.Interface as I
 import Compiler.Elm.ModuleName as ModuleName
 import Compiler.Elm.Package as Pkg
+import Compiler.Lamdera.Injections as Injections
 import Compiler.Parse.Module as Parse
 import Compiler.Reporting.Annotation as A
 import Compiler.Reporting.Error as Error
@@ -393,7 +394,8 @@ crawlFile ((Env root projectType _ buildID _ _) as env) mvar expectedName path t
     Left err ->
       IO.return <| SBadSyntax path time source err
 
-    Right ((Src.Module maybeActualName _ imports values _ _ _ _) as modul) ->
+    Right ((Src.Module maybeActualName _ imports values _ _ _ _) as parsed) ->
+      IO.bind (injectLamdera root projectType parsed) <| \modul ->
       case maybeActualName of
         Nothing ->
           IO.return <| SBadSyntax path time source (Syntax.ModuleNameUnspecified expectedName)
@@ -407,6 +409,21 @@ crawlFile ((Env root projectType _ buildID _ _) as env) mvar expectedName path t
             crawlDeps env mvar deps (SChanged local source modul)
           else
             IO.return <| SBadSyntax path time source (Syntax.ModuleNameMismatch expectedName name)
+
+
+-- @LAMDERA the project's modules get what the Lamdera compiler adds to them
+injectLamdera : FilePath -> Parse.ProjectType -> Src.Module -> IO e f g h Src.Module
+injectLamdera root projectType modul =
+  case projectType of
+    Parse.Package _ ->
+      IO.return modul
+
+    Parse.Application ->
+      if Injections.isEnv modul then
+        IO.bind (File.readUtf8 (Dir.addNames root [ "elm-stuff", "lamdera", ".lamdera-mode" ])) <| \modeText ->
+        IO.return <| Injections.inject (Injections.modeFromFile modeText) modul
+      else
+        IO.return <| Injections.inject Injections.Development modul
 
 
 isMain : A.Located Src.Value -> Bool

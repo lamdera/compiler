@@ -20,5 +20,7 @@
   "Html.text \"hi\"",
   "Maybe.map ((+) 1) (Just 1)",
   "let f x = x * 3 in f 5",
-  "nope + 1"
+  "nope + 1",
+  "a = 5",
+  "a + 1"
 ]

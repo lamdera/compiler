@@ -55,6 +55,14 @@ for app in lamdera plain; do
   cp -R "$src/elm.json" "$src/src" "$dir/"
   cp "$here/ReplHelpers.elm" "$dir/src/"
   grep -q '"elm-version": "0.19.1"' "$dir/elm.json" || { echo "$app: expected an elm.json at 0.19.1"; exit 2; }
+  # Types.elm imports a module using what the compiler adds to a project's modules
+  # (Env.mode, w3_*), so the REPL's own `import Lamdera.Repl.Interface` depends on it.
+  if [ $app = lamdera ]; then
+    cp "$here/ReplInjected.elm" "$dir/src/"
+    printf '%s\n' "$(sed 's/^import Url.*/&\
+import ReplInjected/' "$dir/src/Types.elm")" > "$dir/src/Types.elm"
+    grep -q '^import ReplInjected' "$dir/src/Types.elm" || { echo "$app: could not add an import to Types.elm"; exit 2; }
+  fi
   # The live page of a Lamdera app (elm-stuff/lamdera/Lamdera/Live.elm) imports Bytes,
   # which the fixture only has as an indirect dependency, as `lamdera init` apps do not.
   if [ $app = lamdera ]; then

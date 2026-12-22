@@ -81,7 +81,7 @@ generateForRepl ansi captures localizer (Opt.GlobalGraph graph _) home name (Can
       addGlobal mode captures graph state (Opt.toGlobalComparable <| Opt.Global moduleName defName)
 
     {- NEW: capture support -}
-    (andFinishCaptureGlobals, finishCaptureCall) = finishCaptureInfos andAddGlobal name
+    (andFinishCaptureGlobals, finishCaptureCall) = finishCaptureInfos graph andAddGlobal name
 
     evalState =
       emptyState
@@ -578,9 +578,12 @@ replayFunction =
   Opt.Global replInterfaceModule "replay"
 
 
-finishCaptureInfos : (ModuleName.Canonical -> Name.Name -> State -> State) -> Name.Name -> ( State -> State, String )
-finishCaptureInfos andAddGlobal name =
-  if name == Name.replValueToPrint then
+finishCaptureInfos : Graph -> (ModuleName.Canonical -> Name.Name -> State -> State) -> Name.Name -> ( State -> State, String )
+finishCaptureInfos graph andAddGlobal name =
+  -- @LAMDERA Lamdera.Repl.Interface is missing in a plain Elm app, and when its import
+  -- failed (Types.elm does not compile): nothing can have been captured then, and
+  -- looking it up would crash the worker on any declaration.
+  if name == Name.replValueToPrint || not (Map.member (Opt.toGlobalComparable (Opt.Global replInterfaceModule "finishCapture")) graph) then
     ( identity
     , "'f'"
     )

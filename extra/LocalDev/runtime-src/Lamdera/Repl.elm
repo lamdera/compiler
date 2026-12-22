@@ -510,32 +510,59 @@ handleWorkerReplyRunning maybePrefill messages model =
 
 handleWorkerReplyRunningWhileLoading : Maybe String -> List String -> String -> ( State, Cmd Msg, Bool )
 handleWorkerReplyRunningWhileLoading maybePrefill messages version =
-    ( Running
-        { shown = True
-        , input = Maybe.withDefault "" maybePrefill
-        , prefill = maybePrefill
-        , pendingCommands = remainingInitialCommands
-        , output = handleMessages version "" messages
-        }
-    , callWorker secondInitialCommand
-    , False
-    )
+    if List.any isErrorReport messages then
+        ( Running
+            { shown = True
+            , input = Maybe.withDefault "" maybePrefill
+            , prefill = maybePrefill
+            , pendingCommands = []
+            , output = handleMessages version "" messages
+            }
+        , focusInput
+        , False
+        )
+
+    else
+        ( Running
+            { shown = True
+            , input = Maybe.withDefault "" maybePrefill
+            , prefill = maybePrefill
+            , pendingCommands = remainingInitialCommands
+            , output = handleMessages version "" messages
+            }
+        , callWorker secondInitialCommand
+        , False
+        )
 
 
 handleWorkerReplyRunningWhileRunning : Maybe String -> List String -> String -> RunningModel -> ( State, Cmd Msg, Bool )
 handleWorkerReplyRunningWhileRunning maybePrefill messages version runningModel =
     case runningModel.pendingCommands of
         nextCommand :: remainingCommands ->
-            ( Running
-                { shown = runningModel.shown
-                , input = Maybe.withDefault "" maybePrefill
-                , prefill = maybePrefill
-                , pendingCommands = remainingCommands
-                , output = handleMessages version runningModel.input messages ++ runningModel.output
-                }
-            , callWorker nextCommand
-            , False
-            )
+            if List.any isErrorReport messages then
+                -- An initial command failed: the ones after it would fail the same way
+                ( Running
+                    { shown = runningModel.shown
+                    , input = Maybe.withDefault "" maybePrefill
+                    , prefill = maybePrefill
+                    , pendingCommands = []
+                    , output = handleMessages version runningModel.input messages ++ runningModel.output
+                    }
+                , focusInput
+                , False
+                )
+
+            else
+                ( Running
+                    { shown = runningModel.shown
+                    , input = Maybe.withDefault "" maybePrefill
+                    , prefill = maybePrefill
+                    , pendingCommands = remainingCommands
+                    , output = handleMessages version runningModel.input messages ++ runningModel.output
+                    }
+                , callWorker nextCommand
+                , False
+                )
 
         [] ->
             if runningModel.input == ":reset" then
@@ -757,10 +784,31 @@ initialCommandOutputHandler lamderaVersion input message =
                     MatchedNoMessage
 
         ( "", _ ) ->
-            MatchedNoMessage
+            if isErrorReport message then
+                MatchedMessage (initialCommandFailed ++ message)
+
+            else
+                MatchedNoMessage
 
         _ ->
             NotMatched
+
+
+{-| Whether a message is a compiler error, "-- NAMING ERROR ---...", rather than a value
+or the welcome message ("---- Elm 0.19.3 ---...").
+-}
+isErrorReport : String -> Bool
+isErrorReport message =
+    String.startsWith "-- " message
+
+
+initialCommandFailed : String
+initialCommandFailed =
+    """The Lamdera features (fem, bem and so on, see :lamdera) are not available,
+because the REPL could not compile the modules they need. Once the problem
+below is fixed, say :reset to load them.
+
+"""
 
 
 colonLamderaHandler : String -> String -> String -> MessageHandlerResult

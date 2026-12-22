@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TemplateHaskell #-}
 
-module Lamdera.Repl (serve) where
+module Lamdera.Repl (serve, lamderaReplSrc) where
 
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as B
@@ -111,12 +111,6 @@ lamderaReplSrc = $(do
         putStr $ "-- Minifying `" <> tempFile <> "`..."
         _ <- Ext.Common.requireBinary "esbuild"
         BS.writeFile tempFile compiledCode
-        -- The worker reads the package artifacts `lamdera` writes (Builder.Elm.Details in
-        -- vendor/elm-repl-worker names them "artifacts.x.dat" until this replacement),
-        -- decoding the compiler's own binary format with Builder.Elm.CompilerArtifacts.
-        -- A change to that format (AST.Optimized, Elm.Interface, ...) must be mirrored
-        -- there, or the worker falls back to compiling every package itself.
-        Lamdera.replaceInFile "artifacts.x.dat" (T.pack Lamdera.Version.artifacts) tempFile
         let esbuildCommand = "esbuild " <> tempFile <> " --minify --target=chrome58,firefox57,safari11,edge16 > " <> distFile
         _ <- Ext.Common.bash esbuildCommand
         minifierResult <- Dir.doesFileExist distFile
@@ -131,7 +125,30 @@ lamderaReplSrc = $(do
               "\nError in Lamdera.Repl.lamderaRepl during minification.\
               \\n  Try running `" <> esbuildCommand <> "` directly."
 
-  Data.FileEmbed.bsToExp minifiedCode)
+  -- The worker reads the package artifacts `lamdera` writes (Builder.Elm.Details in
+  -- vendor/elm-repl-worker names them "artifacts.x.dat" until this replacement),
+  -- decoding the compiler's own binary format with Builder.Elm.CompilerArtifacts.
+  -- A change to that format (AST.Optimized, Elm.Interface, ...) must be mirrored
+  -- there, or the worker falls back to compiling every package itself.
+  --
+  -- Replaced here and not in the file: extra/dist/repl-worker.js is committed and CI
+  -- embeds it as it is, so a version in it is the one of whoever last rebuilt it. The
+  -- 1.5.1 release looked for 1.5.0's artifacts that way, and without them the worker
+  -- can't build lamdera/codecs, so nothing worked in the REPL.
+  let (beforeName, fromName) = BS.breakSubstring "artifacts.x.dat" minifiedCode
+  if BS.null fromName
+    then
+      error
+        "\nError in Lamdera.Repl.lamderaRepl: no \"artifacts.x.dat\" in repl-worker.js to replace\
+        \\n  with the name of this version's package artifacts.\
+        \\n  Run `stack install` locally to rebuild extra/dist/repl-worker.js and commit it."
+    else
+      Data.FileEmbed.bsToExp $ BS.concat
+        [ beforeName
+        , TE.encodeUtf8 (T.pack Lamdera.Version.artifacts)
+        , BS.drop (BS.length "artifacts.x.dat") fromName
+        ]
+  )
 
 
 

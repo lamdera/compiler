@@ -1,5 +1,81 @@
 [
   [
+    "import Lamdera",
+    []
+  ],
+  [
+    "before = 5",
+    [
+      "5 : number"
+    ]
+  ],
+  [
+    "import Lamdera.Repl.Interface exposing (..)",
+    []
+  ],
+  [
+    "import Types",
+    []
+  ],
+  [
+    "clearCaptures ()",
+    [
+      "() : ()"
+    ]
+  ],
+  [
+    "fem.message",
+    [
+      "\"the frontend model\" : String"
+    ]
+  ],
+  [
+    "bem.message",
+    [
+      "\"the backend model\" : String"
+    ]
+  ],
+  [
+    "a = 5",
+    [
+      "5 : number"
+    ]
+  ],
+  [
+    "a + before",
+    [
+      "10 : number"
+    ]
+  ],
+  [
+    "c = capture (a + 1)",
+    [
+      "6 : number"
+    ]
+  ],
+  [
+    "c * 2",
+    [
+      "12 : number"
+    ]
+  ],
+  [
+    "import ReplInjected",
+    []
+  ],
+  [
+    "ReplInjected.isDevelopment",
+    [
+      "True : Bool"
+    ]
+  ],
+  [
+    ":reset",
+    [
+      "<reset>"
+    ]
+  ],
+  [
     "1 + 1",
     [
       "2 : number"
