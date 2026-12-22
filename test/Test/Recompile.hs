@@ -80,6 +80,24 @@ suite =
           expectEqual (Right everything) whole
           isCurrent
 
+        -- make an edit of Helpers, and stop as if killed after Helpers was written: the rest is
+        -- from before, d.dat too
+        cutShort change = do
+          stuff <- io $ stuffDir dir
+          before <- io $ readAll stuff
+          edit [change]
+          _ <- io build
+          io $ do
+            mapM_ (\(name, bytes) -> BS.writeFile (stuff </> name) bytes) (filter (not . List.isPrefixOf "Helpers." . fst) before)
+            root <- R.getStuff (R.fromFilePath dir)
+            writeFile (R.unfinished root) ""
+          result <- io build
+          expectEqual (Right (Set.fromList ["Helpers", "Open", "Prefix", "Qualified"])) result
+          _ <- io fromScratch
+          isCurrent
+          again <- io build
+          expectEqual (Right Set.empty) again
+
         -- make edits that are an error, and undo them
         breaks label edits = scope label $ do
           edit edits
@@ -191,6 +209,15 @@ suite =
             _ <- io build
             io $ Dir.removeFile (dir </> "src/Second.elm")
 
+          scope "after a build that was cut short, what it did not get to" $
+            cutShort ("Helpers", "helper : a -> a", "helper : String -> String")
+
+          scope "after a build that was cut short, when the one before it was the first" $ do
+            io $ Dir.removeDirectoryRecursive (dir </> "elm-stuff")
+            first <- io build
+            expectEqual (Right everything) first
+            cutShort ("Helpers", "helper : String -> String", "helper : a -> a")
+
           scope "without what was noted, a module compiles again when an import changes" $ do
             io $ do
               stuff <- stuffDir dir
@@ -244,6 +271,12 @@ differences dir scratch = do
       if exists
         then (/=) <$> BS.readFile (stuff </> name) <*> BS.readFile (expected </> name)
         else pure True
+
+
+readAll :: FilePath -> IO [(FilePath, BS.ByteString)]
+readAll folder = do
+  names <- Dir.listDirectory folder
+  mapM (\name -> (,) name <$> BS.readFile (folder </> name)) names
 
 
 isLeft :: Either a b -> Bool

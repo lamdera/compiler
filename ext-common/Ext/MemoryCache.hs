@@ -24,6 +24,9 @@ module Ext.MemoryCache
   , writeElmi
   , readUses
   , writeUses
+  , forgetUses
+  , setBuilding
+  , isBuilding
   --
   , detailsStillOnDisk
   , loadedDetails
@@ -144,6 +147,7 @@ data Store =
     , _jsBuilds   :: !(IORef (Int, [(Int, Dynamic)])) -- see JS BUILDS
     , _detailsStamp :: !(IORef (Maybe Stamp)) -- OnDisk: d.dat as the kept Details came from or went to
     , _external   :: !(IORef Int) -- OnDisk: how often elm-stuff was found changed by someone else
+    , _building   :: !(IORef Bool) -- InMemory: a build has begun and not ended, see UNFINISHED BUILDS in Elm.Details
     }
 
 
@@ -257,7 +261,7 @@ register backing_ stuff =
           return store
 
         Nothing ->
-          do  store <- Store dir backing_ <$> newIORef Map.empty <*> newIORef Nothing <*> newIORef Nothing <*> newIORef noDirt <*> newIORef noCounters <*> newIORef Map.empty <*> newIORef Map.empty <*> newIORef (0, []) <*> newIORef Nothing <*> newIORef 0
+          do  store <- Store dir backing_ <$> newIORef Map.empty <*> newIORef Nothing <*> newIORef Nothing <*> newIORef noDirt <*> newIORef noCounters <*> newIORef Map.empty <*> newIORef Map.empty <*> newIORef (0, []) <*> newIORef Nothing <*> newIORef 0 <*> newIORef False
               insert store
               return store
 
@@ -547,6 +551,36 @@ writeUses maybeStore writer stuff name uses =
       File.writeBytes writer (R.elmu stuff name) Uses.eUses uses
 
 
+{-| Before writing anything else of a module, so that until writeUses it cannot be taken for
+one that is still current. See UNFINISHED BUILDS in Elm.Details. InMemory everything kept is
+dropped instead.
+-}
+forgetUses :: Maybe Store -> R.Stuff -> Module.Name -> IO ()
+forgetUses maybeStore stuff name =
+  case maybeStore of
+    Just store | _backing store == InMemory ->
+      return ()
+
+    _ ->
+      removeIfExists (R.elmu stuff name)
+
+
+removeIfExists :: FilePath -> IO ()
+removeIfExists path =
+  do  exists <- Dir.doesFileExist path
+      if exists then Dir.removeFile path else return ()
+
+
+setBuilding :: Store -> Bool -> IO ()
+setBuilding store =
+  writeIORef (_building store)
+
+
+isBuilding :: Store -> IO Bool
+isBuilding store =
+  readIORef (_building store)
+
+
 {-| Write a changed interface. InMemory it is only kept, until `flush`. -}
 writeElmi :: Maybe Store -> File.Writer t -> R.Stuff -> Module.Name -> BS.ByteString -> IO ()
 writeElmi maybeStore writer stuff name bytes =
@@ -619,10 +653,9 @@ jsBuildsSince store from =
 
 
 {-| Write what was compiled in memory to the project's elm-stuff: every dirty .elmo, then
-every dirty .elmi, then d.dat (with the given writer for it). Stopped part way, the old
-d.dat makes the next disk build recheck every module that changed, and no .elmi is ever
-newer than the .elmo files compiled against it. Returns the number of .elmo and .elmi
-files written.
+every dirty .elmi, then d.dat (with the given writer for it). Stopped part way, it is an
+unfinished build for the next one (UNFINISHED BUILDS in Elm.Details). Returns the number of
+.elmo and .elmi files written.
 -}
 flush :: Store -> File.Writer t -> R.Stuff -> (Dynamic -> IO ()) -> IO (Int, Int)
 flush store writer stuff writeDetails =
@@ -631,6 +664,8 @@ flush store writer stuff writeDetails =
       let kept f names = [ (name, keptValue a) | name <- Set.toList names, Just a <- [f =<< Map.lookup name modules] ]
           elmos = kept _objects objects
           elmis = kept _iface ifaces
+      if Set.null objects && Set.null ifaces then return () else writeFile (R.unfinished stuff) ""
+      forM_ (Set.toList objects) $ \name -> removeIfExists (R.elmu stuff name)
       forM_ elmos $ \(name, o) -> File.writeBytes writer (R.elmo stuff name) Opt.eLocalGraph o
       forM_ (Set.toList objects) $ \name ->
         forM_ (_uses =<< Map.lookup name modules) $ \uses ->
@@ -638,6 +673,7 @@ flush store writer stuff writeDetails =
       forM_ elmis $ \(name, i) -> File.writeBuilder writer (R.elmi stuff name) (BB.byteString i)
       maybeDetails <- readIORef (_details store)
       forM_ maybeDetails $ \d -> if details then writeDetails d else return ()
+      removeIfExists (R.unfinished stuff)
       return (length elmos, length elmis)
 
 

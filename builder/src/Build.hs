@@ -164,6 +164,7 @@ fromExposed writer style root stuff details docsGoal exposed@(NE.List e es) =
         Right foreigns ->
           do  rmvar <- newEmptyMVar
               sched <- makeScheduler stuff statuses -- @LAMDERA see Lamdera.Schedule
+              Details.begin stuff -- @LAMDERA see UNFINISHED BUILDS in Elm.Details
               resultMVars <- Fork.forkWithKey (checkModule writer env foreigns rmvar sched) statuses
               putMVar rmvar resultMVars
               results <- traverse Fork.await resultMVars
@@ -221,6 +222,7 @@ fromPaths writer style root stuff details paths =
                   do  -- compile
                       rmvar <- newEmptyMVar
                       sched <- makeScheduler stuff statuses -- @LAMDERA see Lamdera.Schedule
+                      Details.begin stuff -- @LAMDERA see UNFINISHED BUILDS in Elm.Details
                       resultsMVars <- Fork.forkWithKey (checkModule writer env foreigns rmvar sched) statuses
                       putMVar rmvar resultsMVars
                       rrootMVars <- traverse (Fork.fork_ . checkRoot env resultsMVars) sroots
@@ -873,6 +875,7 @@ compile writer (Env key root stuff mode _ buildID _ _ projectIfaces _) docsNeed 
                   do  -- @LAMDERA the artifacts are also kept in memory with `lamdera live`, and only
                       -- there with `lamdera live --memory` (see Ext.MemoryCache)
                       memory <- MemoryCache.forStuff stuff
+                      MemoryCache.forgetUses memory stuff name -- @LAMDERA see UNFINISHED BUILDS in Elm.Details
                       perf "elmo_write" $ MemoryCache.writeElmo memory writer stuff name objects -- @LAMDERA was File.writeBytes writer (R.elmo stuff name) Opt.eLocalGraph objects
 
                       -- @LAMDERA compare the bytes of the new interface with the old ones, instead of
@@ -1080,6 +1083,7 @@ fromRepl writer root stuff details source =
                 Right foreigns ->
                   do  rmvar <- newEmptyMVar
                       sched <- makeScheduler stuff statuses -- @LAMDERA see Lamdera.Schedule
+                      Details.begin stuff -- @LAMDERA see UNFINISHED BUILDS in Elm.Details
                       resultMVars <- Fork.forkWithKey (checkModule writer env foreigns rmvar sched) statuses
                       putMVar rmvar resultMVars
                       results <- traverse Fork.await resultMVars
