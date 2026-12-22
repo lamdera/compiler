@@ -18,6 +18,7 @@ import qualified Test.BinaryCounts
 import qualified Test.ElmiTypeTable
 import qualified Test.CompilePerf
 import qualified Test.LiveMemory
+import qualified Test.Recompile
 import qualified Test.HotPatch
 import qualified Test.LiveStylesheets
 import qualified Test.Cores
@@ -194,6 +195,7 @@ allTests =
     , scope "Test.ElmiTypeTable -> " $ Test.ElmiTypeTable.suite
     , scope "Test.CompilePerf -> " $ Test.CompilePerf.suite
     , scope "Test.LiveMemory -> " $ Test.LiveMemory.suite
+    , scope "Test.Recompile -> " $ Test.Recompile.suite
     , scope "Test.HotPatch -> " $ Test.HotPatch.suite
     , scope "Test.LiveStylesheets -> " $ Test.LiveStylesheets.suite
     , scope "Test.Cores -> " $ Test.Cores.suite

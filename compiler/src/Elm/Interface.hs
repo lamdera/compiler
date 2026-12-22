@@ -25,10 +25,9 @@ module Elm.Interface
   , extract
   --
   , eInterface, dInterface
+  , eProjectInterface, dProjectInterface, FindAlias -- @LAMDERA see PROJECT ALIASES
   , eDependencyInterface, dDependencyInterface
   , eType, dType
-  --
-  , share -- @LAMDERA
   )
   where
 
@@ -277,8 +276,51 @@ privatize di =
 
 
 eInterface :: Interface -> E.Builder
-eInterface (Interface h vs ts bs) =
-  withTypeTable $ \ref ->
+eInterface =
+  eInterfaceWith Nothing
+
+
+dInterface :: D.Decoder Interface
+dInterface =
+  dInterfaceWith Nothing
+
+
+-- @LAMDERA PROJECT ALIASES
+--
+-- The interface of a project's module, as in its .elmi file. The aliases of the project
+-- are written by name, without the body they were declared with, and the body is found
+-- again in the interface of the module that declares it (see ProjectInterfaces).
+--
+-- An alias's body is where the size is. In one app a record with the 16,000 texts of the
+-- user interface is an argument of thousands of functions, and its fields were copied
+-- into the interface of each of the 453 modules exposing one: 293MB of 356MB of .elmi.
+-- Written by name, it is in the interface of the module that declares it and nowhere
+-- else, on disk and in memory. And that is the only interface that changes when a field
+-- is added, so the modules importing the other 452 have no reason to compile again.
+--
+-- The aliases of packages keep their body: they never change, and are small.
+
+
+eProjectInterface :: Interface -> E.Builder
+eProjectInterface iface =
+  eInterfaceWith (Just (_home iface)) iface
+
+
+dProjectInterface :: FindAlias -> D.Decoder Interface
+dProjectInterface findAlias =
+  dInterfaceWith (Just findAlias)
+
+
+{-| The body an alias of the project was declared with. Called when something looks at the
+body, not while the interface is decoded.
+-}
+type FindAlias =
+  ModuleName.Canonical -> T.Name -> Aliased
+
+
+eInterfaceWith :: Maybe Pkg.Name -> Interface -> E.Builder
+eInterfaceWith project (Interface h vs ts bs) =
+  withTypeTable project $ \ref ->
     do  vs_ <- traverse (eAnnotation ref) vs
         ts_ <- traverse (eTypeDecl ref) ts
         bs_ <- traverse (eBinop ref) bs
@@ -289,9 +331,9 @@ eInterface (Interface h vs ts bs) =
           <> E.dict32 Op.encode id bs_
 
 
-dInterface :: D.Decoder Interface
-dInterface =
-  do  table <- dTypeTable
+dInterfaceWith :: Maybe FindAlias -> D.Decoder Interface
+dInterfaceWith maybeFindAlias =
+  do  table <- dTypeTable maybeFindAlias
       liftM4 Interface
         Pkg.dName
         (D.dict32 N.decode (dAnnotation table))
@@ -379,7 +421,7 @@ eDependencyInterface iface =
     -- @LAMDERA a Private interface has its own type table too, after the tag
     Private n t ->
       E.u8# 1#Word8 <>
-        withTypeTable (\ref ->
+        withTypeTable Nothing (\ref ->
           do  t_ <- traverse (ePrivateTypeDecl ref) t
               return (Pkg.eName n <> E.dict32 T.encode id t_)
         )
@@ -391,7 +433,7 @@ dDependencyInterface =
       case n of
         0 -> liftM  Public dInterface
         1 ->
-          do  table <- dTypeTable
+          do  table <- dTypeTable Nothing
               liftM2 Private Pkg.dName (D.dict32 T.decode (dPrivateTypeDecl table))
         _ -> D.expecting "DependencyInterface"
 
@@ -594,6 +636,7 @@ dAliased =
 --   7 empty
 --   8 record   F.encode ref
 --   9 extrec   F.encode ref, T.eIndex
+--  10 project  canonical, name, mask, list8 ref (an alias by name, see PROJECT ALIASES)
 --
 -- A ref is a u16 when the table has at most 65536 entries and a u32 otherwise. The
 -- table is built bottom up (children before parents), so a ref always points at an
@@ -618,6 +661,7 @@ data TableBuilder =
     , _tb_size  :: !Int
     , _tb_nodes :: [Key] -- newest first
     , _tb_seen  :: !(IntMap.IntMap [(StableName Type, Int)]) -- see internBody
+    , _tb_project :: !(Maybe Pkg.Name) -- whose aliases go by name, see PROJECT ALIASES
     }
 
 
@@ -632,6 +676,7 @@ data Key
   | KEmpty
   | KRecord !(F.Fields Int)
   | KExtRec !(F.Fields Int) !T.Index
+  | KProject !ModuleName.Canonical !T.Name !M.Mask ![Int]
   deriving (Eq)
 
 
@@ -640,11 +685,11 @@ The ref encoder depends on the final size of the table, so the encoder gets it a
 argument and must only use it inside the Builders it returns (never to decide what to
 intern); it is evaluated after the table is complete.
 -}
-withTypeTable :: (Ref -> Interning E.Builder) -> E.Builder
-withTypeTable encoder =
+withTypeTable :: Maybe Pkg.Name -> (Ref -> Interning E.Builder) -> E.Builder
+withTypeTable project encoder =
   let
-    (body, TableBuilder _ size nodes _) =
-      State.runState (encoder ref) (TableBuilder IntMap.empty 0 [] IntMap.empty)
+    (body, TableBuilder _ size nodes _ _) =
+      State.runState (encoder ref) (TableBuilder IntMap.empty 0 [] IntMap.empty project)
 
     ref =
       if size <= 65536
@@ -679,8 +724,10 @@ intern tipe =
 
     TAlias h n m xs (Aliased t) ->
       do  xs_ <- mapM intern (A.toList xs)
-          it <- internBody t
-          node (KAlias h n m xs_ it)
+          project <- State.gets _tb_project
+          if project == Just (ModuleName._package h)
+            then node (KProject h n m xs_)
+            else node . KAlias h n m xs_ =<< internBody t
 
     TUnit ->
       node KUnit
@@ -752,7 +799,7 @@ stableNameOf tipe =
 -- next index the first time its key is seen.
 node :: Key -> Interning Int
 node key =
-  do  TableBuilder ids size nodes seen <- State.get
+  do  TableBuilder ids size nodes seen project <- State.get
       let hash = hashKey key
           bucket = IntMap.findWithDefault [] hash ids
       case lookup key bucket of
@@ -760,7 +807,7 @@ node key =
           return i
 
         Nothing ->
-          do  State.put (TableBuilder (IntMap.insert hash ((key, size) : bucket) ids) (size + 1) (key : nodes) seen)
+          do  State.put (TableBuilder (IntMap.insert hash ((key, size) : bucket) ids) (size + 1) (key : nodes) seen project)
               return size
 
 
@@ -777,6 +824,7 @@ hashKey key =
     KEmpty             -> 8
     KRecord fs         -> hashFields 9 fs
     KExtRec fs (T.Index i) -> mix (hashFields 10 fs) i
+    KProject h n _ xs  -> List.foldl' mix (mix (mix 11 (hashHome h)) (S.hash (T.nameToString n))) xs
   where
     mix h x = (h * 1000003) `xor` x
     hashHome (ModuleName.Canonical _ m) = S.hash (Module.toString m)
@@ -796,24 +844,26 @@ eKey ref key =
     KEmpty            -> E.u8# 7#Word8
     KRecord fs        -> E.u8# 8#Word8 <> F.encode ref fs
     KExtRec fs i      -> E.u8# 9#Word8 <> F.encode ref fs <> T.eIndex i
+    KProject h n m xs -> E.u8# 10#Word8 <> ModuleName.eCanonical h <> T.encode n <> M.eMask m <> E.list8 ref xs
 
 
 data TypeTable =
   TypeTable
     { _tt_ref   :: D.Decoder Int
     , _tt_types :: !(IntMap.IntMap Type)
+    , _tt_alias :: !(Maybe FindAlias)
     }
 
 
-dTypeTable :: D.Decoder TypeTable
-dTypeTable =
+dTypeTable :: Maybe FindAlias -> D.Decoder TypeTable
+dTypeTable maybeFindAlias =
   do  size <- D.u32
       let dRef = if size <= 65536 then fromIntegral <$> D.u16 else fromIntegral <$> D.u32
           go i types =
             if i == fromIntegral size
-              then return (TypeTable dRef types)
+              then return (TypeTable dRef types maybeFindAlias)
               else
-                do  t <- dNode (TypeTable dRef types)
+                do  t <- dNode (TypeTable dRef types maybeFindAlias)
                     go (i + 1) (IntMap.insert i t types)
       go 0 IntMap.empty
 
@@ -835,216 +885,21 @@ dNode table =
         7 -> pure   TEmpty
         8 -> liftM  TRecord (F.decode ref)
         9 -> liftM2 TExtRec (F.decode ref) T.dIndex
+        10 ->
+          case _tt_alias table of
+            Just findAlias -> liftM4 (toProjectAlias findAlias) ModuleName.dCanonical T.decode M.dMask (A.fromList <$> D.list8 ref)
+            Nothing        -> D.expecting "Type"
+
         _ -> D.expecting "Type"
+  where
+    -- lazy in the body, which may be in an interface that is not read yet
+    toProjectAlias findAlias h n m xs =
+      TAlias h n m xs (findAlias h n)
 
 
 dTypeRef :: TypeTable -> D.Decoder Type
-dTypeRef (TypeTable dRef types) =
+dTypeRef (TypeTable dRef types _) =
   do  i <- dRef
       case IntMap.lookup i types of
         Just t  -> return t
         Nothing -> D.expecting "TypeRef"
-
-
-
--- SHARE
---
--- @LAMDERA `lamdera live` keeps interfaces for the whole session (Ext.MemoryCache). An
--- interface fresh from type inference repeats the same alias bodies at every use (see
--- TYPE TABLE above), and holding hundreds of those trees costs gigabytes. `share`
--- rebuilds an interface with each distinct type node allocated once, keyed exactly like
--- the type table: the in-memory equivalent of writing the interface and reading it
--- back, without the bytes. The result is == to the input and holds no reference to it.
-
-
-share :: Interface -> Interface
-share (Interface h vs ts bs) =
-  let
-    shared@(Interface _ vs_ ts_ bs_) =
-      State.evalState
-        ( do  !vs1 <- traverse shareAnnotation vs
-              !ts1 <- traverse shareTypeDecl ts
-              !bs1 <- traverse shareBinop bs
-              return (Interface h vs1 ts1 bs1)
-        )
-        (Sharing IntMap.empty IntMap.empty 0 IntMap.empty)
-  in
-  vs_ `seq` ts_ `seq` bs_ `seq` shared
-
-
-type Sharer = State.State Sharing
-
-
-data Sharing =
-  Sharing
-    { _sh_ids   :: !(IntMap.IntMap [(Key, Int)]) -- by hashKey
-    , _sh_types :: !(IntMap.IntMap Type)
-    , _sh_size  :: !Int
-    , _sh_seen  :: !(IntMap.IntMap [(StableName Type, (Int, Type))]) -- see shareBody
-    }
-
-
-shareAnnotation :: Annotation -> Sharer Annotation
-shareAnnotation (Forall xs t) =
-  do  !t_ <- shareType t
-      return $! Forall xs t_
-
-
-shareTypeDecl :: TypeDecl -> Sharer TypeDecl
-shareTypeDecl decl =
-  case decl of
-    UnionOpen    u -> (UnionOpen $!)    <$> shareUnion u
-    UnionClosed  u -> (UnionClosed $!)  <$> shareUnion u
-    UnionPrivate u -> (UnionPrivate $!) <$> shareUnion u
-    AliasPublic  a -> (AliasPublic $!)  <$> shareAlias a
-    AliasPrivate a -> (AliasPrivate $!) <$> shareAlias a
-
-
-shareUnion :: Union -> Sharer Union
-shareUnion (Union m xs variants) =
-  do  !variants_ <-
-        case variants of
-          Variants vs ->
-            Variants <$> Tag.traverseWithTag (\_ (Variant n ts) -> do { !ts_ <- shareList shareType ts; return $! Variant n ts_ }) vs
-
-          Enum _ ->
-            return variants
-
-          Vector n a b cs ->
-            do  !a_ <- shareType a
-                !b_ <- shareType b
-                !cs_ <- shareList shareType cs
-                return $! Vector n a_ b_ cs_
-
-          Box n a ->
-            do  !a_ <- shareType a
-                return $! Box n a_
-
-          Void _ ->
-            return variants
-      return $! Union m xs variants_
-
-
-shareAlias :: Alias -> Sharer Alias
-shareAlias (Alias m xs (Aliased t)) =
-  do  (_, !t_) <- shareBody t
-      return $! Alias m xs (Aliased t_)
-
-
-shareBinop :: Binop -> Sharer Binop
-shareBinop (Binop n t a p) =
-  do  !t_ <- shareAnnotation t
-      return $! Binop n t_ a p
-
-
-shareList :: (a -> Sharer b) -> [a] -> Sharer [b]
-shareList f xs =
-  case xs of
-    [] ->
-      return []
-
-    x:rest ->
-      do  !y <- f x
-          !ys <- shareList f rest
-          return $! (y : ys)
-
-
-shareType :: Type -> Sharer Type
-shareType tipe =
-  snd <$> shareNode tipe
-
-
-{-| The node's index in the sharing table, and the one shared value for it. Children
-are shared first, so a new node is built from shared children only.
--}
-shareNode :: Type -> Sharer (Int, Type)
-shareNode tipe =
-  case tipe of
-    TLambda a b cs ->
-      do  (ia, !ta) <- shareNode a
-          (ib, !tb) <- shareNode b
-          !cs_ <- shareList shareNode cs
-          sharedNode (KLambda ia ib (forceList (map fst cs_))) (TLambda ta tb (forceList (map snd cs_)))
-
-    TVar i ->
-      sharedNode (KVar i) tipe
-
-    TType h n m xs ->
-      do  !xs_ <- shareList shareNode (A.toList xs)
-          sharedNode (KType h n m (forceList (map fst xs_))) (TType h n m (A.fromList (map snd xs_)))
-
-    TAlias h n m xs (Aliased t) ->
-      do  !xs_ <- shareList shareNode (A.toList xs)
-          (it, !tt) <- shareBody t
-          sharedNode (KAlias h n m (forceList (map fst xs_)) it) (TAlias h n m (A.fromList (map snd xs_)) (Aliased tt))
-
-    TUnit ->
-      sharedNode KUnit tipe
-
-    TPair a b ->
-      do  (ia, !ta) <- shareNode a
-          (ib, !tb) <- shareNode b
-          sharedNode (KPair ia ib) (TPair ta tb)
-
-    TTriple a b c ->
-      do  (ia, !ta) <- shareNode a
-          (ib, !tb) <- shareNode b
-          (ic, !tc) <- shareNode c
-          sharedNode (KTriple ia ib ic) (TTriple ta tb tc)
-
-    TEmpty ->
-      sharedNode KEmpty tipe
-
-    TRecord fs ->
-      do  !fs_ <- F.traverse shareNode fs
-          sharedNode (KRecord (F.map fst fs_)) (TRecord (F.map snd fs_))
-
-    TExtRec fs i ->
-      do  !fs_ <- F.traverse shareNode fs
-          sharedNode (KExtRec (F.map fst fs_) i) (TExtRec (F.map snd fs_) i)
-
-
-{-| An alias's body, shared once per value in memory, like internBody for the type
-table: the same body object turns up in many annotations, and sharing it again can only
-give the same node.
--}
-shareBody :: Type -> Sharer (Int, Type)
-shareBody tipe =
-  do  let name = stableNameOf tipe
-          hash = hashStableName name
-      seen <- State.gets _sh_seen
-      case lookup name (IntMap.findWithDefault [] hash seen) of
-        Just done ->
-          return done
-
-        Nothing ->
-          do  done <- shareNode tipe
-              State.modify' $ \sh -> sh { _sh_seen = IntMap.insertWith (++) hash [(name, done)] (_sh_seen sh) }
-              return done
-
-
-sharedNode :: Key -> Type -> Sharer (Int, Type)
-sharedNode key fresh =
-  do  Sharing ids types size seen <- State.get
-      let hash = hashKey key
-          bucket = IntMap.findWithDefault [] hash ids
-      case lookup key bucket of
-        Just i ->
-          case IntMap.lookup i types of
-            Just t  -> return (i, t)
-            Nothing -> $(Crash.crash 'sharedNode) "a shared type index has no type"
-
-        Nothing ->
-          do  let !t = fresh
-              State.put (Sharing (IntMap.insert hash ((key, size) : bucket) ids) (IntMap.insert size t types) (size + 1) seen)
-              return (size, t)
-
-
-forceList :: [a] -> [a]
-forceList xs =
-  go xs `seq` xs
-  where
-    go ys =
-      case ys of
-        []     -> ()
-        y:rest -> y `seq` go rest

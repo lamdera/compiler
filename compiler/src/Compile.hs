@@ -19,6 +19,7 @@ import qualified AST.Prim.Mode as Mode
 import qualified AST.Prim.Module as Module
 import qualified Canonicalize.Module as Canonicalize
 import qualified Elm.Interface as I
+import qualified Elm.Uses as Uses -- @LAMDERA
 import qualified Nitpick.PatternMatches as PatternMatches
 import qualified Optimize.Module as Optimize
 import qualified Reporting.Error as E
@@ -48,12 +49,12 @@ data Artifacts =
   Artifacts Tpd.Module I.Interface Opt.LocalGraph
 
 
-{- The original compile function for reference. `maybePath` parameter added by Lamdera. -}
-compile :: Maybe FilePath -> Mode.Mode -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> IO (Either E.Errors Artifacts)
-compile maybePath mode ifaces expected modul =
-  Lamdera.alternativeImplementationWhen Lamdera.isWireEnabled_ (compile_ maybePath mode ifaces expected modul) $
+{- The original compile function for reference. `maybePath` and `watch` parameters added by Lamdera. -}
+compile :: Uses.Watch -> Maybe FilePath -> Mode.Mode -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> IO (Either E.Errors Artifacts)
+compile watch maybePath mode ifaces expected modul =
+  Lamdera.alternativeImplementationWhen Lamdera.isWireEnabled_ (compile_ watch maybePath mode ifaces expected modul) $
   run $
-  do  can         <- canonicalize mode ifaces expected modul
+  do  can         <- canonicalize watch mode ifaces expected modul
       (iface,tpd) <- typeCheck modul can
       ()          <- nitpick tpd
       objects     <- optimize modul iface tpd
@@ -64,10 +65,10 @@ compile maybePath mode ifaces expected modul =
 -- PHASES
 
 
-canonicalize :: Mode.Mode -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> Task Can.Module
-canonicalize mode ifaces expected modul =
+canonicalize :: Uses.Watch -> Mode.Mode -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> Task Can.Module
+canonicalize watch mode ifaces expected modul =
   Task $ \ok err ->
-    case Canonicalize.canonicalize mode ifaces expected modul of
+    case Canonicalize.canonicalize watch mode ifaces expected modul of
       Canonicalize.Result k ->
         k []
           (\_ a -> ok a)
@@ -154,8 +155,8 @@ instance Monad Task where
 -- @LAMDERA
 
 
-compile_ :: Maybe FilePath -> Mode.Mode -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> IO (Either E.Errors Artifacts)
-compile_ maybePath mode ifaces expected modul =
+compile_ :: Uses.Watch -> Maybe FilePath -> Mode.Mode -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> IO (Either E.Errors Artifacts)
+compile_ watch maybePath mode ifaces expected modul =
   run $
   do  let pkg = Mode.toPackage mode
       -- Inject stub definitions for wire functions, so the canonicalize phase can run
@@ -166,12 +167,12 @@ compile_ maybePath mode ifaces expected modul =
       -- @LAMDERA opt-in timing, see Lamdera.Perf
       let perf :: String -> Task a -> Task a
           perf label = perfTask (Module.toChars (Src.getName (Src._header modul)) ++ "\t" ++ label)
-      canonical0 <- perf "canonicalize" $ canonicalize mode ifaces expected modul_
+      canonical0 <- perf "canonicalize" $ canonicalize watch mode ifaces expected modul_
 
       -- Add Canonical Wire gens, i.e. the `w3_[en|de]code_TYPENAME` functions
       (canonical2, generated) <- perf "wire3_generate" $
         fromEither $
-          Lamdera.Wire3.Core.addWireGenerations canonical0 pkg ifaces modul_
+          Lamdera.Wire3.Core.addWireGenerations canonical0 pkg (Map.mapWithKey (Uses.interface watch) ifaces) modul_
             -- Allow migrations to access non-exposed unsafeCoerce in lamdera/core
             & fmap (\(c, g) -> (Lamdera.Evergreen.ModifyAST.update c, g))
 

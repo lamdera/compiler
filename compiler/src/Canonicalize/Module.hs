@@ -26,6 +26,7 @@ import qualified Canonicalize.Environment.Foreign as Foreign
 import qualified Canonicalize.TypeDecl as TypeDecl
 import qualified Elm.Interface as I
 import qualified Elm.ModuleName as ModuleName
+import qualified Elm.Uses as Uses -- @LAMDERA
 import qualified Reporting.Annotation as A
 import qualified Reporting.Error.Canonicalize as E
 import qualified Reporting.Warning as W
@@ -39,22 +40,22 @@ newtype Result w a =
   Result (forall r. w -> (w -> a -> IO r) -> (w -> OOM.OneOrMore E.Error -> IO r) -> IO r)
 
 
-canonicalize :: Mode.Mode -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> Result [W.Warning] Can.Module
-canonicalize mode ifaces expected (Src.Module header docs imports decls infixes) =
+canonicalize :: Uses.Watch -> Mode.Mode -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> Result [W.Warning] Can.Module
+canonicalize watch mode ifaces expected (Src.Module header docs imports decls infixes) =
   do  let home = ModuleName.Canonical (Mode.toPackage mode) expected
       (Decls values unions aliases ports) <- splitDecls decls
       (exports, style) <- checkHeader home header
-      (env1          ) <- initEnv home ifaces imports
+      (env1          ) <- initEnv watch home ifaces imports
       (env2, types   ) <- addTypes unions aliases env1
       (env3, style1  ) <- addEffects mode style values types ports env2
       (env4          ) <- addValues values ports env3
       canModule env4 exports docs types values infixes style1
 
 
-initEnv :: ModuleName.Canonical -> Map.Map Module.Name I.Interface -> [Src.Import] -> Result w Env.Env
-initEnv home ifaces imports =
+initEnv :: Uses.Watch -> ModuleName.Canonical -> Map.Map Module.Name I.Interface -> [Src.Import] -> Result w Env.Env
+initEnv watch home ifaces imports =
   Result $ \warns ok err ->
-    case Foreign.initialize home ifaces imports of
+    case Foreign.initialize watch home ifaces imports of
       Foreign.Result k ->
         k (ok warns) (err warns)
 

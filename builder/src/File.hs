@@ -13,6 +13,8 @@ module File
   , readUtf8
   --
   , readBytes
+  , readRaw -- @LAMDERA
+  , decodeRaw -- @LAMDERA
   , writeBytes
   , writeBytes_
   --
@@ -190,23 +192,41 @@ readBytes :: D.Decoder a -> FilePath -> IO (Maybe a)
 readBytes decoder path =
   do  exists_ <- Dir.doesFileExist path
       if exists_
-        then
-          do  result <- D.fromFile decoder path
-              case result of
-                Right a -> return $ Just a
-                Left  t ->
-                  do  IO.hPutStrLn IO.stderr $ unlines $
-                        [ "+-------------------------------------------------------------------------------"
-                        , "| Corrupt File: " ++ path
-                        , "| Error when expecting: " ++ t
-                        , "|"
-                        , "| Please report this to https://github.com/elm/compiler/issues"
-                        , "| Trying to continue anyway."
-                        , "+-------------------------------------------------------------------------------"
-                        ]
-                      return Nothing
-        else
+        then checkDecoded path =<< D.fromFile decoder path
+        else return Nothing
+
+
+checkDecoded :: FilePath -> Either String a -> IO (Maybe a)
+checkDecoded path result =
+  case result of
+    Right a -> return $ Just a
+    Left  t ->
+      do  IO.hPutStrLn IO.stderr $ unlines $
+            [ "+-------------------------------------------------------------------------------"
+            , "| Corrupt File: " ++ path
+            , "| Error when expecting: " ++ t
+            , "|"
+            , "| Please report this to https://github.com/elm/compiler/issues"
+            , "| Trying to continue anyway."
+            , "+-------------------------------------------------------------------------------"
+            ]
           return Nothing
+
+
+-- @LAMDERA readBytes in two steps, for bytes that are kept or compared as they are
+
+
+readRaw :: FilePath -> IO (Maybe BS.ByteString)
+readRaw path =
+  do  exists_ <- Dir.doesFileExist path
+      if exists_
+        then Just <$> BS.readFile path
+        else return Nothing
+
+
+decodeRaw :: D.Decoder a -> FilePath -> BS.ByteString -> IO (Maybe a)
+decodeRaw decoder path bytes =
+  checkDecoded path =<< D.fromByteString decoder bytes
 
 
 

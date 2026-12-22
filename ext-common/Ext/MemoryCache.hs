@@ -22,9 +22,8 @@ module Ext.MemoryCache
   , readElmoFor
   , writeElmo
   , writeElmi
-  , keepSame
-  , sameOnDisk
-  , wroteElmi
+  , readUses
+  , writeUses
   --
   , detailsStillOnDisk
   , loadedDetails
@@ -57,7 +56,7 @@ loadObject/loadTypesHelp, Ext.Query.Interfaces.cachedHelp) go through it. What i
 there depends on its Backing:
 
   InMemory (`lamdera live --memory`):
-  - writes keep the value (a changed interface is hash-consed first, see I.share) and
+  - writes keep the value (of an interface: its bytes, see readElmi) and
     remember the module as dirty; nothing is encoded or written,
   - reads return the kept value, or read the disk artifact once and keep it.
 
@@ -101,9 +100,11 @@ Here the decoded values are kept, so a rebuild does no encoding or decoding eith
 the builder is hooked rather than vendored.
 -}
 
-import Control.Exception (IOException, catch, finally)
+import Control.Exception (IOException, catch, evaluate, finally)
 import Control.Monad (forM, forM_)
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Builder as BB
+import qualified Data.ByteString.Lazy as BSL
 import Data.Dynamic (Dynamic)
 import Data.IORef
 import qualified Data.List as List
@@ -120,7 +121,7 @@ import qualified Data.Time.Clock.POSIX as POSIX
 import qualified AST.Optimized as Opt
 import qualified AST.Source as Src
 import qualified AST.Prim.Module as Module
-import qualified Elm.Interface as I
+import qualified Elm.Uses as Uses
 import qualified File
 import qualified Root as R
 
@@ -163,8 +164,9 @@ backing =
 
 data Entry =
   Entry
-    { _iface   :: !(Maybe (Kept I.Interface))
+    { _iface   :: !(Maybe (Kept BS.ByteString)) -- see readElmi
     , _objects :: !(Maybe (Kept Opt.LocalGraph))
+    , _uses    :: !(Maybe Uses.Uses) -- only InMemory
     }
 
 
@@ -428,7 +430,7 @@ lookupEntry store name =
 updateEntry :: Store -> Module.Name -> (Entry -> Entry) -> IO ()
 updateEntry store name f =
   atomicModifyIORef' (_modules store) $ \modules ->
-    (Map.alter (Just . f . maybe (Entry Nothing Nothing) id) name modules, ())
+    (Map.alter (Just . f . maybe (Entry Nothing Nothing Nothing) id) name modules, ())
 
 
 count :: Store -> (Counters -> Counters) -> IO ()
@@ -441,18 +443,22 @@ takeCounters store =
   atomicModifyIORef' (_counters store) $ \c -> (noCounters, c)
 
 
-readElmi :: Maybe Store -> R.Stuff -> Module.Name -> IO (Maybe I.Interface)
+{-| The bytes of an interface. They are kept rather than the value, because the value has
+the bodies of aliases from other interfaces in it, which can change between builds (see
+ProjectInterfaces).
+-}
+readElmi :: Maybe Store -> R.Stuff -> Module.Name -> IO (Maybe BS.ByteString)
 readElmi maybeStore stuff name =
   case maybeStore of
     Nothing ->
-      File.readBytes I.dInterface (R.elmi stuff name)
+      File.readRaw (R.elmi stuff name)
 
     Just store ->
       readKept store name _iface (\k e -> e { _iface = Just k }) (\c -> c { _ifaceHits = _ifaceHits c + 1 })
-        (R.elmi stuff name) (File.readBytes I.dInterface (R.elmi stuff name))
+        (R.elmi stuff name) (File.readRaw (R.elmi stuff name))
 
 
-readElmiFor :: R.Stuff -> Module.Name -> IO (Maybe I.Interface)
+readElmiFor :: R.Stuff -> Module.Name -> IO (Maybe BS.ByteString)
 readElmiFor stuff name =
   do  maybeStore <- forStuff stuff
       readElmi maybeStore stuff name
@@ -511,87 +517,51 @@ writeElmo maybeStore writer stuff name objects =
           count store $ \c -> c { _compiled = _compiled c + 1 }
 
     Just store ->
-      do  updateEntry store name $ \e -> e { _objects = Just (Kept Nothing objects) }
+      do  -- evaluate all of it, as writing it does: what a module looked at in others is only
+          -- known after that (see finish in Elm.Uses)
+          _ <- evaluate (BSL.length (BB.toLazyByteString (Opt.eLocalGraph objects)))
+          updateEntry store name $ \e -> e { _objects = Just (Kept Nothing objects) }
           markDirty store $ \d -> d { _dirtyObjects = Set.insert name (_dirtyObjects d) }
           count store $ \c -> c { _compiled = _compiled c + 1 }
 
 
-{-| Write a changed interface, InMemory (OnDisk Build writes it itself, then wroteElmi).
-It is hash-consed first, and the shared value is returned so the rest of the build uses
-it too and the fresh tree can be collected.
+{-| What a module uses of the others, see Elm.Uses. It is written every time the module
+compiles, and read when an interface it uses something of has changed.
 -}
-writeElmi :: Maybe Store -> File.Writer t -> R.Stuff -> Module.Name -> I.Interface -> IO I.Interface
-writeElmi maybeStore writer stuff name iface =
+readUses :: R.Stuff -> Module.Name -> IO (Maybe Uses.Uses)
+readUses stuff name =
+  do  maybeStore <- forStuff stuff
+      entry <- maybe (return Nothing) (\store -> lookupEntry store name) maybeStore
+      case _uses =<< entry of
+        Just uses -> return (Just uses)
+        Nothing   -> File.readBytes Uses.dUses (R.elmu stuff name)
+
+
+writeUses :: Maybe Store -> File.Writer t -> R.Stuff -> Module.Name -> Uses.Uses -> IO ()
+writeUses maybeStore writer stuff name uses =
+  case maybeStore of
+    Just store | _backing store == InMemory ->
+      updateEntry store name $ \e -> e { _uses = Just uses }
+
+    _ ->
+      File.writeBytes writer (R.elmu stuff name) Uses.eUses uses
+
+
+{-| Write a changed interface. InMemory it is only kept, until `flush`. -}
+writeElmi :: Maybe Store -> File.Writer t -> R.Stuff -> Module.Name -> BS.ByteString -> IO ()
+writeElmi maybeStore writer stuff name bytes =
   case maybeStore of
     Nothing ->
-      do  File.writeBytes writer (R.elmi stuff name) I.eInterface iface
-          return iface
+      File.writeBuilder writer (R.elmi stuff name) (BB.byteString bytes)
+
+    Just store | _backing store == OnDisk ->
+      do  File.writeBuilder writer (R.elmi stuff name) (BB.byteString bytes)
+          stamp <- stampOf (R.elmi stuff name)
+          updateEntry store name $ \e -> e { _iface = Just (Kept stamp bytes) }
 
     Just store ->
-      do  let !shared = if shareInterfaces then I.share iface else iface
-          updateEntry store name $ \e -> e { _iface = Just (Kept Nothing shared) }
+      do  updateEntry store name $ \e -> e { _iface = Just (Kept Nothing bytes) }
           markDirty store $ \d -> d { _dirtyInterfaces = Set.insert name (_dirtyInterfaces d) }
-          return shared
-
-
-{-| OnDisk: Build just wrote this changed interface to its .elmi. Keep it, hash-consed,
-and return the shared value for the rest of the build. Without a store: the interface.
--}
-wroteElmi :: Maybe Store -> R.Stuff -> Module.Name -> I.Interface -> IO I.Interface
-wroteElmi maybeStore stuff name iface =
-  case maybeStore of
-    Just store | _backing store == OnDisk ->
-      do  let !shared = if shareInterfaces then I.share iface else iface
-          stamp <- stampOf (R.elmi stuff name)
-          updateEntry store name $ \e -> e { _iface = Just (Kept stamp shared) }
-          return shared
-
-    _ ->
-      return iface
-
-
-{-| OnDisk: Build found the recompiled interface the same as the .elmi file's (by its
-bytes). Give back the kept value of that file when there is one, so an interface that
-compiled the same stays the very same value (as keepSame does InMemory), or keep this
-one. Without a store: the interface.
--}
-sameOnDisk :: Maybe Store -> R.Stuff -> Module.Name -> I.Interface -> IO I.Interface
-sameOnDisk maybeStore stuff name iface =
-  case maybeStore of
-    Just store | _backing store == OnDisk ->
-      do  stamp <- stampOf (R.elmi stuff name)
-          entry <- lookupEntry store name
-          case _iface =<< entry of
-            Just (Kept keptStamp keptIface) | keptStamp == stamp && Maybe.isJust stamp ->
-              return keptIface
-
-            _ ->
-              do  let !shared = if shareInterfaces then I.share iface else iface
-                  updateEntry store name $ \e -> e { _iface = Just (Kept stamp shared) }
-                  return shared
-
-    _ ->
-      return iface
-
-
-{-| LAMDERA_MEMORY_SHARE=0 keeps fresh interfaces as they come out of the compiler, to
-measure what hash-consing them saves.
--}
-{-# NOINLINE shareInterfaces #-}
-shareInterfaces :: Bool
-shareInterfaces =
-  unsafePerformIO $ (/= Just "0") <$> Env.lookupEnv "LAMDERA_MEMORY_SHARE"
-
-
-{-| An interface that compiled to the same as before: in memory keep the old value
-(already shared, and already in the store) and let the fresh tree go. On disk the
-builder's choice is unchanged.
--}
-keepSame :: Maybe Store -> I.Interface -> I.Interface -> I.Interface
-keepSame maybeStore old fresh =
-  case maybeStore of
-    Nothing -> fresh
-    Just _  -> old
 
 
 markDirty :: Store -> (Dirty -> Dirty) -> IO ()
@@ -662,7 +632,10 @@ flush store writer stuff writeDetails =
           elmos = kept _objects objects
           elmis = kept _iface ifaces
       forM_ elmos $ \(name, o) -> File.writeBytes writer (R.elmo stuff name) Opt.eLocalGraph o
-      forM_ elmis $ \(name, i) -> File.writeBytes writer (R.elmi stuff name) I.eInterface i
+      forM_ (Set.toList objects) $ \name ->
+        forM_ (_uses =<< Map.lookup name modules) $ \uses ->
+          File.writeBytes writer (R.elmu stuff name) Uses.eUses uses
+      forM_ elmis $ \(name, i) -> File.writeBuilder writer (R.elmi stuff name) (BB.byteString i)
       maybeDetails <- readIORef (_details store)
       forM_ maybeDetails $ \d -> if details then writeDetails d else return ()
       return (length elmos, length elmis)

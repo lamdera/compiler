@@ -26,7 +26,6 @@ import qualified Data.Map as Map
 import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified System.Directory as Dir
-import System.Mem.StableName (StableName, makeStableName)
 import System.FilePath ((</>))
 
 import EasyTest
@@ -50,6 +49,9 @@ import qualified Elm.ModuleName as ModuleName
 import qualified Elm.Package as Pkg
 import qualified File
 import qualified Lamdera.Compile
+import qualified ProjectInterfaces
+import qualified Root as R
+import qualified AST.Prim.Module as Module
 
 
 all = EasyTest.run suite
@@ -90,20 +92,6 @@ suite = tests
       tableResult <- io $ decodeBytes I.dInterface (strict (E.u32 1 <> E.u8 0 <> E.u16 0 <> E.u16 0 <> Pkg.eName Pkg.dummyName <> E.u32 0 <> E.u32 0 <> E.u32 0 <> E.u32 0))
       expect (either (const True) (const False) tableResult)
 
-  , scope "share gives back an equal interface, with each distinct type allocated once" $ do
-      let fresh = unsharedInterface 50
-          shared = I.share fresh
-      expectEqual fresh shared
-      expectEqual (strict (I.eInterface fresh)) (strict (I.eInterface shared))
-      freshModels <- io $ traverse stableName (modelsOf fresh)
-      sharedModels <- io $ traverse stableName (modelsOf shared)
-      -- built separately for every annotation in the fresh interface, one value after share
-      expectEqual 50 (length (List.nub freshModels))
-      expectEqual 1 (length (List.nub sharedModels))
-      -- and the argument and result of every update are that same value too
-      sharedResults <- io $ traverse stableName (resultModelsOf shared)
-      expect (sharedModels == sharedResults)
-
   , scope "interfaces of a compiled project round trip, and a repeated Model is written once" $
       let
         project = "./test/scenario-elmi-type-table"
@@ -113,6 +101,7 @@ suite = tests
           Dir.createDirectoryIfMissing True (project </> "src")
           Dir.copyFile "./test/scenario-empty-elm-init/elm.json" (project </> "elm.json")
           writeUtf8 (project </> "src/Big.elm") bigModule
+          writeUtf8 (project </> "src/User.elm") userModule
           writeUtf8 (project </> "src/Main.elm") mainModule
 
         cleanup _ =
@@ -127,7 +116,7 @@ suite = tests
 
           elmiM <- io $ findFile (project </> "elm-stuff") "Big.elmi"
           elmi <- maybe (crash "Big.elmi was not written") pure elmiM
-          ifaceM <- io $ File.readBytes I.dInterface elmi
+          ifaceM <- io $ loadInterface project "Big"
           iface <- maybe (crash "Big.elmi could not be read back") pure ifaceM
           bytes <- io $ BS.readFile elmi
 
@@ -136,22 +125,35 @@ suite = tests
             expectEqual (Right iface) result
 
           scope "re-encoding gives the same bytes" $
-            expectEqual bytes (strict (I.eInterface iface))
+            expectEqual bytes (strict (I.eProjectInterface iface))
 
           scope "every update function has the expanded Model" $ do
             let modelUses = [ () | (n, I.Forall _ t) <- Map.toList (I._values iface), "update" `List.isPrefixOf` N.toChars n, I.TLambda _ (I.TAlias _ m _ _ (I.Aliased (I.TRecord fs))) _ <- [t], TN.nameToChars m == "Model", F.size fs == modelFields + 1 ]
             expectEqual uses (length modelUses)
 
-          scope "the Model body is written once per distinct record, not per use" $ do
-            let records = distinctRecordsWith (N.fromChars "uniqueMarkerField") iface
-            -- a few forms of the Model record: the alias definition (Inner Holey, source
-            -- field order) and what inference gives (Inner Filled, or Inner expanded, with
-            -- other field indexes), each in the table once however many of the 200
-            -- annotations use it
-            expect (length records <= 3)
-            expectEqual (length records) (occurrences "uniqueMarkerField" bytes)
+          scope "the Model body is written where it is declared, not where it is used" $ do
+            -- in the declaration, and in the annotations of its Wire3 codecs, which are for the
+            -- record itself
+            expectEqual 2 (occurrences "uniqueMarkerField" bytes)
             -- inline, the 150 field Model was written at every use: about 9MB, now 9KB
             expect (BS.length bytes * 100 < inlineTypeBytes iface)
+
+          scope "an interface that uses the Model of another module has it by name" $ do
+            userM <- io $ findFile (project </> "elm-stuff") "User.elmi"
+            user <- maybe (crash "User.elmi was not written") pure userM
+            userBytes <- io $ BS.readFile user
+            expectEqual 0 (occurrences "uniqueMarkerField" userBytes)
+            expect (occurrences "Model" userBytes > 0)
+
+          scope "and reading it gives the body it was declared with" $ do
+            userM <- io $ loadInterface project "User"
+            case Map.lookup "wrap" . I._values =<< userM of
+              Just (I.Forall _ (I.TLambda (I.TAlias h m _ _ (I.Aliased (I.TRecord fs))) _ _)) -> do
+                expectEqual "Model" (TN.nameToChars m)
+                expectEqual (ModuleName.Canonical Pkg.dummyName "Big") h
+                expectEqual (modelFields + 1) (F.size fs)
+              _ ->
+                crash "User.wrap does not take a Model"
 
           scope "the package interfaces in i.dat round trip" $ do
             idatM <- io $ findFile (project </> "elm-stuff") "i.dat"
@@ -164,6 +166,18 @@ suite = tests
       in
       using setup cleanup test
   ]
+
+
+
+-- READING
+
+
+{-| An interface of a project that is built, with the bodies of its aliases. -}
+loadInterface :: FilePath -> Module.Name -> IO (Maybe I.Interface)
+loadInterface project name = do
+  stuff <- R.getStuff (R.fromFilePath project)
+  ifaces <- ProjectInterfaces.new stuff
+  ProjectInterfaces.load ifaces name
 
 
 
@@ -231,36 +245,6 @@ wideInterface n =
     }
 
 
--- every annotation builds its own Model tree, like inference does: nothing is shared
-unsharedInterface :: Int -> I.Interface
-unsharedInterface n =
-  (bigInterface 1)
-    { I._values = Map.fromList [ (N.fromChars ("update" ++ show i), I.Forall A.empty (I.TLambda (freshModel i) (freshModel (i + n)) [])) | i <- [1 .. n] ]
-    }
-
-
-freshModel :: Int -> I.Type
-freshModel i =
-  I.TAlias home "Model" M.record A.empty
-    (I.Aliased (I.TRecord
-      (ordered [ (N.fromChars ("field" ++ show f), I.TType ModuleName.basics (if i < 0 then "Never" else "Int") M.int A.empty) | f <- [0 .. 49 :: Int] ])))
-
-
-modelsOf :: I.Interface -> [I.Type]
-modelsOf iface =
-  [ m | I.Forall _ (I.TLambda m _ _) <- Map.elems (I._values iface) ]
-
-
-resultModelsOf :: I.Interface -> [I.Type]
-resultModelsOf iface =
-  [ m | I.Forall _ (I.TLambda _ m _) <- Map.elems (I._values iface) ]
-
-
-stableName :: a -> IO (StableName a)
-stableName a =
-  makeStableName $! a
-
-
 -- DependencyInterface has no Eq
 dependencyKey :: I.DependencyInterface -> Either I.Interface (Pkg.Name, [(TN.Name, Either I.Union I.Alias)])
 dependencyKey dep =
@@ -292,27 +276,6 @@ interfaceTypes (I.Interface _ values types binops) =
         I.Vector _ a b cs -> a : b : cs
         I.Box _ a -> [a]
         I.Void _ -> []
-
-
-distinctRecordsWith :: N.Name -> I.Interface -> [I.Type]
-distinctRecordsWith field iface =
-  List.nub [ r | t <- interfaceTypes iface, r@(I.TRecord fs) <- subtrees t, Map.member field (NEM.toDict (F.toNEM fs)) ]
-
-
-subtrees :: I.Type -> [I.Type]
-subtrees tipe =
-  tipe :
-    case tipe of
-      I.TLambda a b cs -> concatMap subtrees (a : b : cs)
-      I.TVar _ -> []
-      I.TRecord fs -> concatMap subtrees (fmap snd (NEM.toList (F.toNEM fs)))
-      I.TExtRec fs _ -> concatMap subtrees (fmap snd (NEM.toList (F.toNEM fs)))
-      I.TEmpty -> []
-      I.TUnit -> []
-      I.TPair a b -> subtrees a ++ subtrees b
-      I.TTriple a b c -> subtrees a ++ subtrees b ++ subtrees c
-      I.TAlias _ _ _ xs (I.Aliased t) -> concatMap subtrees (A.toList xs) ++ subtrees t
-      I.TType _ _ _ ts -> concatMap subtrees (A.toList ts)
 
 
 occurrences :: BS.ByteString -> BS.ByteString -> Int
@@ -394,6 +357,21 @@ bigModule =
       ]
 
 
+-- a module that does not declare the Model it exposes
+userModule :: T.Text
+userModule =
+  T.pack $ unlines
+    [ "module User exposing (..)"
+    , ""
+    , "import Big exposing (Model)"
+    , ""
+    , ""
+    , "wrap : Model -> List Model"
+    , "wrap model ="
+    , "    [ model ]"
+    ]
+
+
 mainModule :: T.Text
 mainModule =
   T.pack $ unlines
@@ -401,8 +379,9 @@ mainModule =
     , ""
     , "import Big"
     , "import Html"
+    , "import User"
     , ""
     , ""
     , "main ="
-    , "    Html.text (Debug.toString (Big.update" ++ show uses ++ " Big.NoOp))"
+    , "    Html.text (Debug.toString (User.wrap, Big.update" ++ show uses ++ " Big.NoOp))"
     ]

@@ -61,6 +61,7 @@ import qualified Elm.Kernel as Kernel
 import qualified Elm.ModuleName as ModuleName
 import qualified Elm.Outline as Outline
 import qualified Elm.Package as Pkg
+import qualified Elm.Uses as Uses -- @LAMDERA
 import qualified Elm.Version as V
 import qualified File
 import qualified Http
@@ -132,6 +133,7 @@ data Local =
     , _main :: Bool
     , _lastChange :: BuildID
     , _lastCompile :: BuildID
+    , _alsoUses :: [Module.Name] -- @LAMDERA modules it uses something of without importing them, see STILL CURRENT in Build
     }
 
 
@@ -881,7 +883,7 @@ compile pkg mvar name status =
               return Nothing
 
             Just results ->
-              do  result <- Compile.compile Nothing (Mode.Package pkg) (Map.mapMaybe getInterface results) name modul -- @LAMDERA maybePath
+              do  result <- Compile.compile Uses.unwatched Nothing (Mode.Package pkg) (Map.mapMaybe getInterface results) name modul -- @LAMDERA maybePath
                   case result of
                     Left _ ->
                       return Nothing
@@ -1164,8 +1166,8 @@ dBuildID =
 
 
 eLocal :: Local -> E.Builder
-eLocal (Local p t d m i j) =
-  E.chars64 p <> File.eTime t <> E.list32 Module.eName d <> E.bool m <> eBuildID i <> eBuildID j
+eLocal (Local p t d m i j u) =
+  E.chars64 p <> File.eTime t <> E.list32 Module.eName d <> E.bool m <> eBuildID i <> eBuildID j <> E.list32 Module.eName u
 
 
 dLocal :: D.Decoder Local
@@ -1176,7 +1178,8 @@ dLocal =
       m <- D.bool
       i <- dBuildID
       j <- dBuildID
-      return (Local p t d m i j)
+      u <- D.list32 Module.dName
+      return (Local p t d m i j u)
 
 
 eForeign :: Foreign -> E.Builder

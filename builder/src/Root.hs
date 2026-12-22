@@ -22,6 +22,7 @@ module Root
   , objects
   , elmi
   , elmo
+  , elmu -- @LAMDERA
   --
   , Path(..)
   , toAbsolutePath
@@ -139,9 +140,11 @@ objects    (Stuff stuff) = stuff </> "o.dat"
 
 elmi :: Stuff -> Module.Name -> FilePath
 elmo :: Stuff -> Module.Name -> FilePath
+elmu :: Stuff -> Module.Name -> FilePath -- @LAMDERA what the module uses of the others, see Elm.Uses
 
 elmi (Stuff stuff) name = stuff </> Module.toDashPath name <.> "elmi"
 elmo (Stuff stuff) name = stuff </> Module.toDashPath name <.> "elmo"
+elmu (Stuff stuff) name = stuff </> Module.toDashPath name <.> "elmu"
 
 
 

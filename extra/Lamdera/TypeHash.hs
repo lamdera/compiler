@@ -1,6 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE BangPatterns #-}
-{-# LANGUAGE MagicHash #-}
 
 module Lamdera.TypeHash where
 
@@ -8,7 +7,9 @@ module Lamdera.TypeHash where
 @TODO move into Evergreen namespace
 -}
 
+import qualified Data.ByteString as B
 import qualified Data.Map as Map
+import qualified Data.Maybe as Maybe
 import qualified Data.List as List
 import qualified Data.Text as T
 import qualified AST.Prim.Module as PrimModule
@@ -31,7 +32,6 @@ import qualified Build
 import qualified Elm.Details as Details
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import System.IO.Unsafe (unsafePerformIO)
-import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 
 import Lamdera
 import Lamdera.Types
@@ -41,7 +41,9 @@ import qualified Lamdera.Lexical as Lexical
 import qualified Lamdera.Types
 import qualified Lamdera.Version
 
+import qualified Ext.MemoryCache as MemoryCache
 import qualified Ext.Query.Interfaces as Interfaces
+import qualified Root as R
 import qualified Elm.Interface as RealI -- @LAMDERA the Elm 0.19.4 interface
 import qualified Lamdera.Compat.Convert as Convert
 import StandaloneInstances
@@ -105,27 +107,27 @@ buildCheckHashesFrom details artifacts = do
       exists <- doesFileExist $ root ++ "/src/Types.elm"
       if exists
         then do
-          ifacesProject <- typesInterfaces details artifacts
-          -- In a session an interface that compiled to the same as before is the very same
-          -- value (MemoryCache.keepSame InMemory, MemoryCache.sameOnDisk and the stamped
-          -- reads OnDisk), so when every interface Types needs is the one
-          -- the last hashes were worked out from, so are the hashes: skip them.
-          lastIfaces <- readIORef lastHashed
-          let same =
-                Map.keysSet lastIfaces == Map.keysSet ifacesProject
-                && and (Map.elems (Map.intersectionWith (\a b -> isTrue# (reallyUnsafePtrEquality# a b)) lastIfaces ifacesProject))
-          if same
+          -- When every interface Types needs is the one the last hashes were worked out from,
+          -- so are the hashes: skip them. In a session the bytes of an interface are kept
+          -- (MemoryCache.readElmi) and stay the very same while it does not change, so
+          -- comparing them takes no time.
+          stuff <- R.getStuff (R.fromFilePath root)
+          let readBytes name = fmap ((,) name) <$> MemoryCache.readElmiFor stuff name
+          ifaceBytes <- Map.fromList . Maybe.catMaybes <$> mapM readBytes (Set.toList (typesClosure details))
+          lastBytes <- readIORef lastHashed
+          if lastBytes == ifaceBytes
             then pure $ Right ()
             else do
+              ifacesProject <- typesInterfaces details artifacts
               _ <- hashesFromInterfaces details ifacesProject
-              writeIORef lastHashed ifacesProject
+              writeIORef lastHashed ifaceBytes
               pure $ Right ()
         else
           pure $ Right ()
 
 
 {-# NOINLINE lastHashed #-}
-lastHashed :: IORef (Map.Map PrimModule.Name RealI.Interface)
+lastHashed :: IORef (Map.Map PrimModule.Name B.ByteString)
 lastHashed =
   unsafePerformIO (newIORef Map.empty)
 
