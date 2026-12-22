@@ -68,6 +68,11 @@ import ReplInjected/' "$dir/src/Types.elm")" > "$dir/src/Types.elm"
   fi
   # A folder the REPL must not mistake for ~/.elm
   mkdir "$dir/.elm"; echo "the project's own" > "$dir/.elm/notes.txt"
+  # What the REPL's listing of the project must get past: a link to nothing, links back up,
+  # a directory it may not open. Any of them lost the whole project (MODULE NOT FOUND).
+  mkdir -p "$dir/odd/closed"
+  ln -s nowhere "$dir/odd/dangling"; ln -s .. "$dir/odd/up"; ln -s ../../.. "$dir/odd/above"
+  chmod 000 "$dir/odd/closed"
   # The live page of a Lamdera app (elm-stuff/lamdera/Lamdera/Live.elm) imports Bytes,
   # which the fixture only has as an indirect dependency, as `lamdera init` apps do not.
   if [ $app = lamdera ]; then
@@ -87,6 +92,7 @@ import ReplInjected/' "$dir/src/Types.elm")" > "$dir/src/Types.elm"
 
   $N "$here/harness.js" http://localhost:$port "$here/inputs-$app.json" "$work/$app-out.json" > "$work/$app-harness.log" 2>&1
   kill $pid; wait $pid 2>/dev/null
+  chmod 755 "$dir/odd/closed"
   port=$((port + 1))
   $N "$here/check.js" "$app" "$here/expected-$app.json" "$work/$app-out.json" "$work/$app-live.log" || fail=1
 done
