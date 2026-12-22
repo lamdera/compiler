@@ -162,7 +162,12 @@ window.setupApp = function(name, elid) {
 
     app = elm.init({
       node: document.getElementById(elid),
-      flags: { c: clientId, s: sessionId, nt: nodeType, b: initBackendModel, f: initFrontendModel }
+      flags: { c: clientId, s: sessionId, nt: nodeType, b: initBackendModel, f: initFrontendModel },
+      // An update that throws (frontend or backend, both run in here) is skipped, with the
+      // models as they were, rather than thrown through Elm's scheduler, which would leave
+      // the page frozen until a reload. The error is still uncaught in the console. See the
+      // crash guards in extra/Lamdera/Injection.hs.
+      errorHandler: err => { setTimeout(() => { throw err }, 0) }
     })
     if (document.getElementById(elid)) {
       document.getElementById(elid).innerText = 'This is a headless program, meaning there is nothing to show here.\n\nI started the program anyway though, and you can access it as `app` in the developer console.'

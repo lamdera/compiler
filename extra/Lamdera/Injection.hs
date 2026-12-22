@@ -206,8 +206,62 @@ source mode mains =
   B.byteString $ Text.encodeUtf8 $ injections (outputType mains) mode
 
 
+{- The guards that keep the kernel's scheduler and effects loops going when user code throws,
+for every kind of Lamdera output. `condition` is JS: whether to install them.
+-}
+crashGuards :: Text -> Text
+crashGuards condition =
+  [text|
+    // Crash guards: user code that throws must not stop the scheduler.
+    //
+    // The kernel marks itself busy while it steps processes (_Scheduler_working) and while it
+    // dispatches effects (_Platform_effectsActive), and an exception out of either loop leaves
+    // that mark on for good: from then on everything is queued and nothing is ever run. The
+    // process stays up, as the runtime catches uncaught exceptions, but the app is mute: no
+    // Cmds, no subscriptions, no msgs from either (an outage on 2026-12-22).
+    //
+    // In a browser it is the page that freezes, until it is reloaded.
+    //
+    // An update that throws is not handled here: sendToApp gives that to the errorHandler the
+    // runtime (or lamdera live) passes to init. These are for everything else run
+    // from those loops: Task callbacks, the runtime's subscribers to outgoing ports, and, with
+    // a runtime that passes no errorHandler, updates too. The step (or batch of effects) that
+    // threw is dropped and the loop goes on to the next. A process waiting for its next
+    // message, which is where effect managers are when they run such code, still gets it; any
+    // other process ends there. The error then goes where it always went, the process's
+    // uncaughtException handlers or the page's error event, only from a timer rather than
+    // through the kernel.
+    //
+    // First in the backend's injection, so its log context wraps these and is restored as usual.
+    function _Lamdera_rethrowLater(err) {
+      setTimeout(function() { throw err; }, 0);
+    }
+
+    if ( $condition
+      && typeof _Scheduler_step === 'function'
+      && typeof _Platform_dispatchEffects === 'function'
+      ) {
+      (function() {
+        var step = _Scheduler_step;
+        var dispatchEffects = _Platform_dispatchEffects;
+
+        _Scheduler_step = function(proc) {
+          try { step(proc); } catch (err) { _Lamdera_rethrowLater(err); }
+        };
+
+        _Platform_dispatchEffects = function(managers, cmdBag, subBag) {
+          try { dispatchEffects(managers, cmdBag, subBag); } catch (err) { _Lamdera_rethrowLater(err); }
+        };
+      })();
+    }
+  |]
+
+
 injections :: OutputType -> Mode.Mode -> Text
 injections outputType mode =
+  let
+    guards = crashGuards $ if outputType == LamderaBackend then "isLamderaRuntime" else "true"
+  in
   case outputType of
     NotLamdera ->
       [text|
@@ -248,45 +302,7 @@ injections outputType mode =
     // edited, so frontend output and non-runtime backends are untouched.
     var _Lamdera_G = typeof globalThis !== 'undefined' ? globalThis : global;
 
-    // Crash guards: user code that throws must not stop the scheduler.
-    //
-    // The kernel marks itself busy while it steps processes (_Scheduler_working) and while it
-    // dispatches effects (_Platform_effectsActive), and an exception out of either loop leaves
-    // that mark on for good: from then on everything is queued and nothing is ever run. The
-    // process stays up, as the runtime catches uncaught exceptions, but the app is mute: no
-    // Cmds, no subscriptions, no msgs from either (an outage on 2026-12-22).
-    //
-    // An update that throws is not handled here: sendToApp gives that to the errorHandler the
-    // runtime passes to init, see callUpdate.call below. These are for everything else run
-    // from those loops: Task callbacks, the runtime's subscribers to outgoing ports, and, with
-    // a runtime that passes no errorHandler, updates too. The step (or batch of effects) that
-    // threw is dropped and the loop goes on to the next. A process waiting for its next
-    // message, which is where effect managers are when they run such code, still gets it; any
-    // other process ends there. The error then goes where it always went, the process's
-    // uncaughtException handlers, only from a timer rather than through the kernel.
-    //
-    // First, so the log context below wraps these and is restored as usual.
-    function _Lamdera_rethrowLater(err) {
-      setTimeout(function() { throw err; }, 0);
-    }
-
-    if ( isLamderaRuntime
-      && typeof _Scheduler_step === 'function'
-      && typeof _Platform_dispatchEffects === 'function'
-      ) {
-      (function() {
-        var step = _Scheduler_step;
-        var dispatchEffects = _Platform_dispatchEffects;
-
-        _Scheduler_step = function(proc) {
-          try { step(proc); } catch (err) { _Lamdera_rethrowLater(err); }
-        };
-
-        _Platform_dispatchEffects = function(managers, cmdBag, subBag) {
-          try { dispatchEffects(managers, cmdBag, subBag); } catch (err) { _Lamdera_rethrowLater(err); }
-        };
-      })();
-    }
+    $guards
 
     var _Lamdera_pendingMid = null; // id of the msg whose effects the next _Platform_pushEffects queues
     var _Lamdera_fxCtx = []; // context per entry of the kernel's effects queue, in the same order
@@ -555,6 +571,8 @@ injections outputType mode =
     LamderaFrontend ->
       [text|
 
+    $guards
+
     function _Lamdera_inject(app) {
       app.die = app.stop;
     }
@@ -562,6 +580,8 @@ injections outputType mode =
 
     LamderaLive ->
       [text|
+
+    $guards
 
     function _Lamdera_inject(app, callUpdate, getModel, sendToApp) {
       app.die = app.stop;
