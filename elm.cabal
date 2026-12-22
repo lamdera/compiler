@@ -481,6 +481,7 @@ Executable lamdera
         Test.JsOutput
         Test.Upstream0194
         Test.MsgLogContext
+        Test.StringSurrogates
         Test.WebGL
         Test.BackwardsCompat
         Test.Lamdera.Evergreen.TestMigrationHarness
