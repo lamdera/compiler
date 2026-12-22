@@ -484,6 +484,7 @@ Executable lamdera
         Test.BackendCrash
         Test.StringSurrogates
         Test.DrawOrder
+        Test.ViewCrash
         Test.WebGL
         Test.BackwardsCompat
         Test.Lamdera.Evergreen.TestMigrationHarness
