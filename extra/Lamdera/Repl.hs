@@ -1,12 +1,16 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TemplateHaskell #-}
 
-module Lamdera.Repl (serve, lamderaReplSrc) where
+module Lamdera.Repl (serve, serveDir, lamderaReplSrc) where
+
+import Control.Exception (IOException, try)
 
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as B
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.FileEmbed
+import qualified Data.List as List
+import qualified Data.Maybe as Maybe
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Time.Clock.POSIX as P
@@ -203,28 +207,50 @@ serveFiles root jsonResponse error404 path = do
 
 serveDir :: FilePath -> IO JE.Value
 serveDir path = do
-  dir <- serveDirHelper path
+  real <- Dir.canonicalizePath path
+  dir <- serveDirHelper [] real path
   mTime <- getMTime path
   return $ JE.array [ dir, mTime ]
 
 
-serveDirHelper :: FilePath -> IO JE.Value
-serveDirHelper path = do
+{- An entry that can't be read is left out: a link to nothing, a directory we may not
+open, a file deleted since it was listed. An error here used to lose the whole listing,
+and the REPL then took it that there is no project: `import Types` was MODULE NOT FOUND.
+
+`realPath` is where path really is, and `parents` the same for the directories it is in,
+to leave out a link back to one of them (or above it), which would never end.
+-}
+serveDirHelper :: [FilePath] -> FilePath -> FilePath -> IO JE.Value
+serveDirHelper parents realPath path = do
   files <- Dir.listDirectory path
   fields <-
     mapM
       (\entry -> do
         let entryPath = path </> entry
-        isDir <- Dir.doesDirectoryExist entryPath
-        value <-
-          if isDir
-            then serveDirHelper entryPath
-            else JE.int . fromInteger <$> Dir.getFileSize entryPath
-        mTime <- getMTime entryPath
-        return ( JS.fromChars entry, JE.array [ value, mTime ] )
+        result <- try $ do
+          isDir <- Dir.doesDirectoryExist entryPath
+          isLink <- Dir.pathIsSymbolicLink entryPath
+          real <- if isDir && isLink then Dir.canonicalizePath entryPath else return (realPath </> entry)
+          if isDir && isLink && any (real `contains`) (realPath : parents)
+            then return Nothing
+            else do
+              value <-
+                if isDir
+                  then serveDirHelper (realPath : parents) real entryPath
+                  else JE.int . fromInteger <$> Dir.getFileSize entryPath
+              mTime <- getMTime entryPath
+              return $ Just ( JS.fromChars entry, JE.array [ value, mTime ] )
+        case result of
+          Right field -> return field
+          Left err -> do
+            Lamdera.debug $ "REPL: left out " ++ entryPath ++ ": " ++ show (err :: IOException)
+            return Nothing
       )
       files
-  return $ JE.object fields
+  return $ JE.object (Maybe.catMaybes fields)
+  where
+    contains dir other =
+      FP.splitDirectories dir `List.isPrefixOf` FP.splitDirectories other
 
 
 getMTime :: FilePath -> IO JE.Value
