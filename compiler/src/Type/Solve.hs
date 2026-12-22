@@ -21,6 +21,7 @@ import qualified Elm.Interface as I
 import qualified Reporting.Annotation as A
 import qualified Reporting.Error.Type as Error
 import qualified Reporting.Render.Type as RT
+import qualified Type.Closed as Closed -- @LAMDERA
 import qualified Type.Occurs as Occurs
 import qualified Type.Pools as Pools
 import Type.Type as Type
@@ -360,6 +361,7 @@ adjustRankContent youngMark visitMark groupRank content =
         Triple1 a b c  -> step a =<< step b =<< go c
         Empty1         -> return outermostRank -- THEORY: an empty record never needs to get generalized
         Record1 _ fs   -> NEM.foldrM step outermostRank fs
+        ClosedRec1 _ _ -> return outermostRank -- @LAMDERA
         ExtRec1 _ fs e -> step e =<< NEM.foldrM step outermostRank fs
   where
     go = adjustRank youngMark visitMark groupRank
@@ -477,9 +479,12 @@ annotationToVar rank pools flexVars =
               register rank pools (Structure (App1 h n m argVars))
 
         I.TAlias h n m args aliased@(I.Aliased t) ->
-          do  argVars  <- A.traverseIO go args
-              aliasVar <- annotationToVar rank pools argVars t
-              register rank pools (Alias h n m argVars aliased aliasVar)
+          if Closed.isClosed tipe
+            then Closed.toVariable tipe -- @LAMDERA see Type.Closed
+            else
+              do  argVars  <- A.traverseIO go args
+                  aliasVar <- annotationToVar rank pools argVars t
+                  register rank pools (Alias h n m argVars aliased aliasVar)
 
         I.TUnit ->
           register rank pools (Structure Unit1)
@@ -609,6 +614,7 @@ restoreContent content =
         Triple1 a b c  -> restore a >> restore b >> restore c
         Empty1         -> return ()
         Record1 _ fs   -> NEM.traverse_ restore fs
+        ClosedRec1 _ _ -> return () -- @LAMDERA
         ExtRec1 _ fs e -> NEM.traverse_ restore fs >> restore e
 
 
@@ -626,5 +632,6 @@ traverseFlatType go flatType =
     Triple1 a b c  -> liftM3 Triple1 (go a) (go b) (go c)
     Empty1         -> return Empty1
     Record1 o fs   -> liftM  (Record1 o) (NEM.traverse go fs)
+    ClosedRec1 _ _ -> return flatType -- @LAMDERA
     ExtRec1 o fs e -> liftM2 (ExtRec1 o) (NEM.traverse go fs) (go e)
 

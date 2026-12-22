@@ -4,9 +4,9 @@ module Test.CompilePerf where
 
 {-| Regressions for the compile time work.
 
-The type checker defers alias real types (Type.Type.Deferred) and converts the ones
-it never looked inside once per module (Type.Type.AliasCache). Both must give exactly
-the types upstream gives. These are the cases that went wrong while getting there.
+The type checker builds the types aliases stand for when something looks at them
+(Type.Closed). That must give exactly the types upstream gives. These are the cases that
+went wrong while getting there, and the ones that keep it lazy.
 
 -}
 
@@ -19,6 +19,16 @@ import EasyTest
 import Lamdera hiding ((&))
 import Test.Helpers
 
+import qualified Array as A
+import qualified AST.Prim.Fields as F
+import qualified AST.Prim.TypeMask as M
+import qualified Data.NonEmptyMap as NEM
+import qualified Elm.ModuleName as ModuleName
+import qualified Elm.Package as Pkg
+import qualified Type.Closed as Closed
+import qualified Type.Type as Type
+import qualified Type.UnionFind as UF
+import qualified Type.Unify as Unify
 import qualified Lamdera.Compat.Canonical as Can -- @LAMDERA the Elm 0.19.3 shapes, see Lamdera.Compat.Canonical
 import qualified Lamdera.Compat.Convert as Convert
 import qualified AST.Prim.Name as N
@@ -35,7 +45,36 @@ all = EasyTest.run suite
 
 suite :: Test ()
 suite = tests
-  [ scope "an alias inside an alias body keeps the argument of each use" $
+  [ scope "reading a field of a record builds the type of that field, not of the others" $ do
+      record <- io $ Closed.toVariable (bigRecord (error "looked at a field that is not read"))
+      access <- io $ recordWith "read"
+      answer <- io $ Unify.unify record access
+      expect (isOk answer)
+
+  , scope "a record is the same as itself without looking at its fields" $ do
+      let I.TAlias _ _ _ _ (I.Aliased body) = bigRecord (error "looked at a field to compare a record with itself")
+      record1 <- io $ Closed.toVariable body
+      record2 <- io $ Closed.toVariable body
+      answer <- io $ Unify.unify record1 record2
+      expect (isOk answer)
+
+  , scope "two records are compared field by field" $ do
+      record <- io $ Closed.toVariable (bigRecord intType)
+      same <- io $ Closed.toVariable (expanded (bigRecord intType))
+      other <- io $ Closed.toVariable (expanded (bigRecord I.TUnit))
+      sameAnswer <- io $ Unify.unify record same
+      expect (isOk sameAnswer)
+      again <- io $ Closed.toVariable (bigRecord intType)
+      otherAnswer <- io $ Unify.unify again other
+      expect (not (isOk otherAnswer))
+
+  , scope "a field that is not there is not found" $ do
+      record <- io $ Closed.toVariable (bigRecord intType)
+      access <- io $ recordWith "missing"
+      answer <- io $ Unify.unify record access
+      expect (not (isOk answer))
+
+  , scope "an alias inside an alias body keeps the argument of each use" $
       -- `Html a` inside `Wrap a` is written with a type variable, so the same written
       -- alias stands for `Html Msg1` in one annotation and `Html Msg2` in the next. An
       -- early AliasCache keyed it by the written arguments and gave get2's interface
@@ -159,14 +198,50 @@ suite = tests
           scope "unannotated uses get the types 1.4.0 infers" $ do
             actual <- make "Inferred.elm"
             expectTextDoesNotContain actual "compiler bug"
-            -- 1.4.0 and 1.5 show `Wrap b -> Panel {} b`; Elm 0.19.4's type checker
-            -- shows the constructor's argument with Panel expanded. Same type, and b
-            -- is generalized either way.
-            expectTextContains actual "( Wrap b -> { label : b, slot : Slot (Maybe {}) }"
+            -- Elm 0.19.4's own checker shows the constructor's argument with Panel expanded, see
+            -- unifyFlex in Type.Unify.
+            expectTextContains actual "( Wrap b -> Panel {} b"
             expectTextContains actual ", { r | slot : Slot (Maybe a) } -> ()"
       in
       using setup cleanup test
   ]
+
+
+-- `type alias Big = { read : Int, other : ... }`
+bigRecord :: I.Type -> I.Type
+bigRecord other =
+  I.TAlias (ModuleName.Canonical Pkg.dummyName "Main") "Big" M.record A.empty $
+    I.Aliased (I.TRecord (F.fromUnordered (NEM.fromList ("read", intType) [("other", other)])))
+
+
+-- the record itself, built again
+expanded :: I.Type -> I.Type
+expanded tipe =
+  case tipe of
+    I.TAlias _ _ _ _ (I.Aliased (I.TRecord fields)) -> I.TRecord (F.map id fields)
+    _ -> tipe
+
+
+intType :: I.Type
+intType =
+  I.TType ModuleName.basics "Int" M.int A.empty
+
+
+-- { r | name : a }
+recordWith :: N.Name -> IO Type.Variable
+recordWith name =
+  case F.unordered of
+    F.Order order -> do
+      field <- Type.mkFlexAny
+      rest <- Type.mkFlexAny
+      UF.fresh $ Type.Descriptor (Type.Structure (Type.ExtRec1 order (NEM.singleton name field) rest)) Type.outermostRank Type.noMark Nothing
+
+
+isOk :: Unify.Answer -> Bool
+isOk answer =
+  case answer of
+    Unify.Ok _ -> True
+    Unify.Err _ _ _ -> False
 
 
 -- (argument, argument of Node in the real type) of every `Html x` in a type

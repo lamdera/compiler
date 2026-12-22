@@ -49,4 +49,5 @@ termOccurs seen term hasCycle =
     Triple1 a b c  -> varOccurs seen a =<< varOccurs seen b =<< varOccurs seen c hasCycle
     Empty1         -> return hasCycle
     Record1 _ fs   -> NEM.foldrM (varOccurs seen) hasCycle fs
+    ClosedRec1 _ _ -> return hasCycle -- @LAMDERA
     ExtRec1 _ fs e -> varOccurs seen e =<< NEM.foldrM (varOccurs seen) hasCycle fs

@@ -331,6 +331,7 @@ Executable lamdera
         Type.Constrain.Module
         Type.Constrain.Pattern
         Type.Occurs
+        Type.Closed
         Type.Pools
         Type.Solve
         Type.Type

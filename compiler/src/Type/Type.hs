@@ -44,6 +44,7 @@ import qualified Elm.ModuleName as ModuleName
 import qualified Reporting.Annotation as A
 import qualified Reporting.Error.Type as E
 import qualified Reporting.Render.Type as Err
+import qualified Type.Closed as Closed -- @LAMDERA
 import qualified Type.UnionFind as UF
 import Type.Variable
 
@@ -164,6 +165,7 @@ variableToType registry =
         Pair1   a b    -> I.TPair   <$> go a <*> go b
         Triple1 a b c  -> I.TTriple <$> go a <*> go b <*> go c
         Record1 o fs   -> I.TRecord . F.Fields o <$> NEM.traverse go fs
+        ClosedRec1 o fs -> pure $ I.TRecord (F.Fields o fs) -- @LAMDERA
         ExtRec1 o fs e -> goExtRec  . F.Fields o <$> NEM.traverse go fs <*> go e
 
     goFunction a b =
@@ -239,6 +241,7 @@ variableToErrorType =
         Triple1 a b c  -> Err.Triple <$> go a <*> go b <*> go c
         Empty1         -> return Err.Empty
         Record1 o fs   -> Err.Record . F.Fields o <$> NEM.traverse go fs
+        ClosedRec1 o fs -> Err.Record . F.Fields o <$> NEM.traverse go (Closed.openRecord fs) -- @LAMDERA
         ExtRec1 o fs e -> goExtRec . F.Fields o <$> NEM.traverse go fs <*> go e
 
     goFunction a b =
@@ -416,6 +419,7 @@ gatherNames =
             Triple1 a b c  -> go a *> go b *> go c
             Empty1         -> pure ()
             Record1 _ fs   -> NEM.traverse_ go fs
+            ClosedRec1 _ _ -> pure () -- @LAMDERA
             ExtRec1 _ fs e -> go e *> NEM.traverse_ go fs
 
     goRigid var variable =
@@ -529,10 +533,10 @@ instance Monad Namer where
 --
 -- @LAMDERA Lamdera's changes to the Elm 0.19.3 type checker kept tables shared between
 -- the modules of a build (deferred alias bodies and their conversions), scoped with
--- withSharedTables so long-running callers stayed flat. The Elm 0.19.4 type checker
--- defers alias bodies itself (TypeN, Alias holding an I.Aliased) and shares nothing
--- between modules, so these do nothing. They are kept so the build entry points that
--- scope a build with them stay as they are.
+-- withSharedTables so long-running callers stayed flat. With the Elm 0.19.4 type checker
+-- alias bodies are deferred by Type.Closed, which shares nothing between modules, so these
+-- do nothing. They are kept so the build entry points that scope a build with them stay as
+-- they are.
 
 
 withSharedTables :: IO a -> IO a
