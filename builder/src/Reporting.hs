@@ -257,12 +257,13 @@ data DMsg
   | DRequested
   | DReceived Pkg.Name V.Version
   | DFailed Pkg.Name V.Version
+  | DRepaired Pkg.Name V.Version -- @LAMDERA
   | DBuilt
   | DBroken
 
 
 detailsStep :: DMsg -> DState -> IO DState
-detailsStep msg (DState total cached rqst rcvd failed built broken) =
+detailsStep msg state@(DState total cached rqst rcvd failed built broken) =
   case msg of
     DStart numDependencies ->
       return (DState numDependencies 0 0 0 0 0 0)
@@ -282,6 +283,16 @@ detailsStep msg (DState total cached rqst rcvd failed built broken) =
     DFailed pkg vsn ->
       do  putDownload badMark pkg vsn
           putTransition (DState total cached rqst rcvd (failed + 1) built broken)
+
+    -- @LAMDERA it was counted as cached already
+    DRepaired pkg vsn ->
+      do  putStrFlush $ clear (toBuildProgress total total) ""
+          Help.toStdout $ D.indent 2 $
+            goodMark
+            <+> D.fromPackage pkg
+            <+> D.fromVersion vsn
+            <+> "was incomplete, so I downloaded it again\n"
+          return state
 
     DBuilt ->
       putBuilt (DState total cached rqst rcvd failed (built + 1) broken)
