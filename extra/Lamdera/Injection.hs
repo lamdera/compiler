@@ -288,7 +288,7 @@ injections outputType mode =
       })();
     }
 
-    var _Lamdera_pendingMid = null; // id of the msg whose effects the next _Platform_enqueueEffects dispatches
+    var _Lamdera_pendingMid = null; // id of the msg whose effects the next _Platform_pushEffects queues
     var _Lamdera_fxCtx = []; // context per entry of the kernel's effects queue, in the same order
     var _Lamdera_proc = null; // the process being stepped
 
@@ -303,7 +303,7 @@ injections outputType mode =
       && typeof _Scheduler_step === 'function'
       && typeof _Scheduler_rawSend === 'function'
       && typeof _Scheduler_receive === 'function'
-      && typeof _Platform_enqueueEffects === 'function'
+      && typeof _Platform_pushEffects === 'function'
       && typeof _Platform_dispatchEffects === 'function'
       ) {
       (function() {
@@ -311,7 +311,7 @@ injections outputType mode =
         var step = _Scheduler_step;
         var rawSend = _Scheduler_rawSend;
         var receive = _Scheduler_receive;
-        var enqueueEffects = _Platform_enqueueEffects;
+        var pushEffects = _Platform_pushEffects;
         var dispatchEffects = _Platform_dispatchEffects;
 
         // A new process is enqueued once by _Scheduler_rawSpawn, from within whatever spawned
@@ -356,7 +356,8 @@ injections outputType mode =
 
         // Effects can be queued behind the ones being dispatched (an update triggered
         // synchronously from within a dispatch), so each queued entry keeps its own context.
-        _Platform_enqueueEffects = function(managers, cmdBag, subBag) {
+        // sendToApp queues them (push) and only starts on the queue after drawing (drain).
+        _Platform_pushEffects = function(managers, cmdBag, subBag) {
           var c;
           if (_Lamdera_pendingMid !== null) {
             c = _Lamdera_pendingMid + ':cmd';
@@ -365,7 +366,7 @@ injections outputType mode =
             c = _Lamdera_curCtx();
           }
           _Lamdera_fxCtx.push(c);
-          enqueueEffects(managers, cmdBag, subBag);
+          pushEffects(managers, cmdBag, subBag);
         };
 
         _Platform_dispatchEffects = function(managers, cmdBag, subBag) {
@@ -523,7 +524,7 @@ injections outputType mode =
           }
           throw err;
         }
-        // The Cmds of this update are dispatched next (sendToApp calls _Platform_enqueueEffects)
+        // The Cmds of this update are dispatched next (sendToApp calls _Platform_pushEffects)
         _Lamdera_pendingMid = mid;
 
         const updateDuration = mtime() - start;

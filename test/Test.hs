@@ -39,6 +39,7 @@ import qualified Test.Upstream0194
 import qualified Test.MsgLogContext
 import qualified Test.BackendCrash
 import qualified Test.StringSurrogates
+import qualified Test.DrawOrder
 import qualified Test.WebGL
 import qualified Test.BackwardsCompat
 import qualified Test.EasyTestSpinner
@@ -193,6 +194,7 @@ allTests =
     , scope "Test.MsgLogContext -> " $ Test.MsgLogContext.suite
     , scope "Test.BackendCrash -> " $ Test.BackendCrash.suite
     , scope "Test.StringSurrogates -> " $ Test.StringSurrogates.suite
+    , scope "Test.DrawOrder -> " $ Test.DrawOrder.suite
     , scope "Test.BackwardsCompat -> " $ Test.BackwardsCompat.suite
     , scope "Test.BinaryCounts -> " $ Test.BinaryCounts.suite
     , scope "Test.ElmiTypeTable -> " $ Test.ElmiTypeTable.suite

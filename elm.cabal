@@ -483,6 +483,7 @@ Executable lamdera
         Test.MsgLogContext
         Test.BackendCrash
         Test.StringSurrogates
+        Test.DrawOrder
         Test.WebGL
         Test.BackwardsCompat
         Test.Lamdera.Evergreen.TestMigrationHarness
