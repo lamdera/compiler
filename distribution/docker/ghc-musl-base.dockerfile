@@ -10,7 +10,7 @@
 # .text.* sections in the 9.2.8 image). The 1.4.0 linux-arm64 release was built on
 # ghc-musl:9.2.8 and was 28.6MB; 1.5.0 on the ghcup bindist was 74MB.
 #
-# This image's alpine (3.24, musl 1.2.5) no longer lets new code link against
+# This image's alpine (3.25, musl 1.2.6) no longer lets new code link against
 # sendfile64, which snap-server's foreign import hard-codes (see elm/compiler
 # 8a941d56): libc.a no longer has it. The RUN below adds it back to libc.a as a call to
 # sendfile, which is the same function on musl, where off_t is always 64 bit. A link
@@ -20,10 +20,10 @@
 # shared objects, and musl's dynamic linker still resolves the LFS64 names.
 #
 # Pinned by digest because the 9.8.4 tag is rebuilt in place. This digest is the
-# multi-arch index of the 2026-11-08 build (cabal 3.10.3.0; the 2026-10-23 one is gone from the registry); docker picks
+# multi-arch index of the 2026-12-16 build (cabal 3.10.3.0; the 2026-11-08 one is gone from the registry); docker picks
 # the arm64 or amd64 image from it. To move to a newer build:
 #   docker buildx imagetools inspect glcr.b-data.ch/ghc/ghc-musl:9.8.4   (the top Digest)
-FROM glcr.b-data.ch/ghc/ghc-musl:9.8.4@sha256:28a14bb9fb23912b8e35a2d2d38c1163a8bcb1d07dae021e667ebe577580862d
+FROM glcr.b-data.ch/ghc/ghc-musl:9.8.4@sha256:20dfacae49ccc96ac5bf8146b58d713a1bff13c4a5b9f3cfd7240af3c451b79f
 
 # The compiler build runs Template Haskell that compiles the reactor frontend and the
 # elm-repl-worker at build time (extra/Lamdera/Repl.hs, terminal/src/Develop/StaticFiles.hs),
