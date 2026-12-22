@@ -466,7 +466,9 @@ checkModule ((Env root projectType _ _ _ _) as env) foreigns resultsMVar name st
         DepsChange ifaces ->
           IO.bind (File.readUtf8 path) <| \source ->
             case Parse.fromByteString projectType source of
-              Right modul -> compile env local source ifaces modul
+              Right modul ->
+                IO.bind (injectLamdera root projectType modul) <| \injected -> -- @LAMDERA
+                compile env local source ifaces injected
               Left err ->
                 IO.return <| RProblem <|
                   Error.Module name path time source (Error.BadSyntax err)
@@ -797,7 +799,8 @@ compile (Env root projectType _ buildID _ _) (Details.Local path time deps main 
     pkg = projectTypeToPkg projectType
   in
   case Compile.compile pkg ifaces modul of
-    Right (Compile.Artifacts canonical annotations objects) ->
+    Right (Compile.Artifacts canonical inferred objects) ->
+      let annotations = Injections.typeWireStubs projectType canonical inferred in -- @LAMDERA
       let name = Src.getName modul in
       let iface = I.fromModule pkg canonical annotations in
       let elmi = Stuff.elmi root name in

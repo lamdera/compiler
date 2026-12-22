@@ -12,7 +12,9 @@ module Builder.Generate exposing
 
 
 import Builder.Build as Build
+import Builder.Elm.CompilerArtifacts as CompilerArtifacts
 import Builder.Elm.Details as Details
+import Builder.Elm.Outline as Outline
 import Builder.File as File
 import Builder.Reporting.Exit as Exit
 import Builder.Reporting.Task as Task
@@ -26,8 +28,11 @@ import Compiler.Elm.ModuleName as ModuleName
 import Compiler.Elm.Package as Pkg
 import Compiler.Generate.JavaScript as JS
 import Compiler.Generate.Mode as Mode
+import Compiler.Lamdera.Injections as Injections
 import Compiler.Nitpick.Debug as Nitpick
-import Extra.System.Dir exposing (FilePath)
+import Extra.Data.Binary as B
+import Extra.Data.Binary.Put as BP
+import Extra.System.Dir as Dir exposing (FilePath)
 import Extra.System.MVar exposing (MVar)
 import Extra.Type.Either exposing (Either(..))
 import Extra.Type.Lens exposing (Lens)
@@ -133,8 +138,123 @@ prod root details (Build.Artifacts pkg _ roots modules) =
 repl : FilePath -> Details.Details -> Bool -> Set.Set N.Name -> Build.ReplArtifacts -> N.Name -> Task z f g h String
 repl root details ansi captures (Build.ReplArtifacts home modules localizer annotations) name =
   Task.bind (Task.andThen finalizeObjects <| loadObjects root details modules) <| \objects ->
-  let graph = objectsToGlobalGraph objects in
+  Task.bind (Task.io (addWireCodecs root details home name (objectsToGlobalGraph objects))) <| \graph -> -- @LAMDERA
   Task.return <| JS.generateForRepl ansi captures localizer graph home name (Map.ex annotations name)
+
+
+-- @LAMDERA WIRE CODECS
+
+
+{-| The compiler generates w3_encode_T, w3_decode_T and w3_unsafe_decode_T, which are only
+stubs in what this worker compiled (see Compiler.Lamdera.Injections). For each module whose
+codecs the value to print depends on, replace them with those in the .elmo `lamdera live`
+wrote, and again for the codecs those depend on.
+
+The stubs stay, and say so when called, if the .elmo is missing or older than the module's
+source: its codecs could be those of other types.
+-}
+addWireCodecs : FilePath -> Details.Details -> ModuleName.Canonical -> N.Name -> Opt.GlobalGraph -> IO f g h Opt.GlobalGraph
+addWireCodecs root details home name graph =
+  addWireCodecsHelp root details (Opt.toGlobalComparable (Opt.Global home name)) Set.empty graph
+
+
+addWireCodecsHelp : FilePath -> Details.Details -> Opt.GlobalComparable -> Set.Set ModuleName.Raw -> Opt.GlobalGraph -> IO f g h Opt.GlobalGraph
+addWireCodecsHelp root details start done ((Opt.GlobalGraph nodes _) as graph) =
+  let
+    wireModule ( ( modul, pkg ), name ) =
+      if pkg == Pkg.toComparable Pkg.dummyName && Injections.isWireFunction name && not (Set.member modul done)
+        then Just modul
+        else Nothing
+  in
+  case Set.toList (Set.fromList (MList.mapMaybe wireModule (Set.toList (reachable nodes [ start ] Set.empty)))) of
+    [] ->
+      IO.return graph
+
+    moduls ->
+      IO.bind (MList.foldlM IO.return IO.bind (addWireCodecsOf root details) graph moduls) <| \newGraph ->
+      addWireCodecsHelp root details start (Set.union done (Set.fromList moduls)) newGraph
+
+
+addWireCodecsOf : FilePath -> Details.Details -> Opt.GlobalGraph -> ModuleName.Raw -> IO f g h Opt.GlobalGraph
+addWireCodecsOf root details ((Opt.GlobalGraph nodes fields) as graph) modul =
+  let elmo = Details.compilerElmo root modul in
+  IO.bind (File.getTime elmo) <| \elmoTime ->
+  IO.bind (sourceTime root details modul) <| \time ->
+  if File.toMillis elmoTime < time then
+    IO.return graph
+  else
+    IO.bind (File.readBinaryCache lensLocalGraphCache bCompilerLocalGraph elmo) <| \maybeCompiled ->
+    case maybeCompiled of
+      Nothing ->
+        IO.return graph
+
+      Just (Opt.LocalGraph _ compiled _) ->
+        let
+          codecs = Map.mapMaybeWithKey (\( _, name ) node -> if Injections.isWireFunction name then Just node else Nothing) compiled
+        in
+        -- the rest of the .elmo only where this worker has nothing: codecs that depend on
+        -- each other are one node, with a name of its own
+        IO.return <| Opt.GlobalGraph (Map.union codecs (Map.union nodes compiled)) fields
+
+
+{-| When a module's source last changed, 0 if it is not there -}
+sourceTime : FilePath -> Details.Details -> ModuleName.Raw -> IO f g h Int
+sourceTime root (Details.Details _ outline _ _ _ _) modul =
+  let
+    toTime srcDir =
+      let
+        dir =
+          case srcDir of
+            Outline.AbsoluteSrcDir absolute -> absolute
+            Outline.RelativeSrcDir relative -> Dir.combine root relative
+      in
+      IO.fmap File.toMillis <| File.getTime <|
+        Dir.addExtension (Dir.addNames dir (ModuleName.toFileNames modul)) "elm"
+  in
+  case outline of
+    Details.ValidPkg _ _ _ ->
+      IO.return 0
+
+    Details.ValidApp srcDirs ->
+      IO.fmap (MList.foldl max 0) <|
+        MList.traverse IO.pure IO.liftA2 toTime (NE.toList srcDirs)
+
+
+reachable : Map.Map Opt.GlobalComparable Opt.Node -> TList Opt.GlobalComparable -> Set.Set Opt.GlobalComparable -> Set.Set Opt.GlobalComparable
+reachable nodes todo seen =
+  case todo of
+    [] ->
+      seen
+
+    global :: rest ->
+      if Set.member global seen then
+        reachable nodes rest seen
+      else
+        let
+          deps =
+            case Map.lookup global nodes of
+              Nothing                             -> []
+              Just (Opt.Define _ ds)              -> Set.toList ds
+              Just (Opt.DefineTailFunc _ _ ds)    -> Set.toList ds
+              Just (Opt.Ctor _ _)                 -> []
+              Just (Opt.Enum _)                   -> []
+              Just Opt.Box                        -> []
+              Just (Opt.Link linked)              -> [ Opt.toGlobalComparable linked ]
+              Just (Opt.Cycle _ _ _ ds)           -> Set.toList ds
+              Just (Opt.Manager _)                -> []
+              Just (Opt.Kernel _ ds)              -> Set.toList ds
+              Just (Opt.PortIncoming _ ds)        -> Set.toList ds
+              Just (Opt.PortOutgoing _ ds)        -> Set.toList ds
+        in
+        reachable nodes (deps ++ rest) (Set.insert global seen)
+
+
+bCompilerLocalGraph : B.Binary Opt.LocalGraph
+bCompilerLocalGraph =
+  { put = \_ -> BP.mempty -- never written
+  , get = CompilerArtifacts.getLocalGraph
+  }
+
 
 
 -- CHECK FOR DEBUG

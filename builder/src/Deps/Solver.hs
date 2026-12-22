@@ -316,7 +316,14 @@ getConstraints writer pkg vsn =
 
                           Left _ ->
                             do  File.remove path
-                                err (Exit.SolverBadCacheData pkg vsn)
+                                case connection of
+                                  Offline ->
+                                    err (Exit.SolverBadCacheData pkg vsn)
+
+                                  -- @LAMDERA it was cut short, and without it this gets it again
+                                  Online _ ->
+                                    let Solver retry = getConstraints writer pkg vsn in
+                                    retry state ok back err
                   else
                     case connection of
                       Offline ->

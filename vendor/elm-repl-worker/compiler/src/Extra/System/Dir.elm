@@ -338,7 +338,9 @@ doesFileExist filePath =
 
 getAppUserDataDirectory : FileName -> IO c d e f g h FilePath
 getAppUserDataDirectory app =
-    IO.return <| Absolute [ "." ++ app ]
+    -- @LAMDERA was "." ++ app. The root is the project, and one with a .elm of its own hid
+    -- ELM_HOME, so nothing worked. extra/elm-pkg-js/repl.js mounts it under this name.
+    IO.return <| Absolute [ "<" ++ app ++ "-home>" ]
 
 
 getCurrentDirectory : IO c d e f g h FilePath

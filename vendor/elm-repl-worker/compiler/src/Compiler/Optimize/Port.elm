@@ -51,6 +51,7 @@ toEncoder tipe =
           else if name == Name.bool   then encode "bool"
           else if name == Name.string then encode "string"
           else if name == Name.value  then Names.registerGlobal ModuleName.basics Name.identity_
+          else if name == "Bytes"     then Names.registerGlobal ModuleName.lamderaWire3 "encodeBytes_" -- @LAMDERA
           else otherwise ()
 
         [arg] ->
@@ -185,6 +186,7 @@ toDecoder tipe =
           else if name == Name.bool   then decode "bool"
           else if name == Name.string then decode "string"
           else if name == Name.value  then decode "value"
+          else if name == "Bytes"     then Names.registerGlobal ModuleName.lamderaWire3 "decodeBytes_" -- @LAMDERA
           else otherwise ()
 
         [arg] ->

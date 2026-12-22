@@ -15,6 +15,7 @@ module Http
   , shaToChars
   , getArchive
   , writePackage
+  , isDamagedPackage
   -- upload
   , upload
   , filePart
@@ -303,12 +304,55 @@ writeEntry destination root entry =
   if List.isPrefixOf "src/" path && last path == '/'
   then Dir.createDirectoryIfMissing True target
   else
-    if List.isPrefixOf "src/" path && (FP.isExtensionOf "elm" path || List.isPrefixOf "src/Elm/Kernel/" path && FP.isExtensionOf "js" path)
-    || path == "LICENSE"
-    || path == "README.md"
-    || path == "elm.json"
+    if isPackageFile path
     then LBS.writeFile target (Zip.fromEntry entry)
     else return ()
+
+
+isPackageFile :: FilePath -> Bool
+isPackageFile path =
+  List.isPrefixOf "src/" path && (FP.isExtensionOf "elm" path || List.isPrefixOf "src/Elm/Kernel/" path && FP.isExtensionOf "js" path)
+  || path == "LICENSE"
+  || path == "README.md"
+  || path == "elm.json"
+
+
+{- @LAMDERA Whether files of the archive are missing from an unpacked package, or are
+there in part: cut short, or with NUL bytes where a crash lost the contents.
+
+A file that merely differs is not damage: someone edited it, and it is not ours to undo.
+-}
+isDamagedPackage :: FilePath -> Zip.Archive -> IO Bool
+isDamagedPackage destination archive =
+  case Zip.zEntries archive of
+    [] ->
+      return False
+
+    entry:entries ->
+      let
+        root = length (Zip.eRelativePath entry)
+
+        anyDamaged files =
+          case files of
+            [] -> return False
+            file:rest ->
+              do  damaged <- isDamaged file
+                  if damaged then return True else anyDamaged rest
+
+        isDamaged (path, expected) =
+          do  exists <- Dir.doesFileExist (destination </> path)
+              if not exists
+                then return True
+                else
+                  do  actual <- BS.readFile (destination </> path)
+                      return $ actual /= expected && (BS.isPrefixOf actual expected || BS.elem '\0' actual)
+      in
+      anyDamaged
+        [ (path, LBS.toStrict (Zip.fromEntry e))
+        | e <- entries
+        , let path = drop root (Zip.eRelativePath e)
+        , isPackageFile path
+        ]
 
 
 

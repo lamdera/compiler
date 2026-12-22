@@ -175,6 +175,7 @@ checkPayload tipe =
           if isJson home name then Right ()
           else if isString home name then Right ()
           else if isIntFloatBool home name then Right ()
+          else if isBytes home name then Right ()
           else Left (tipe, Error.UnsupportedType name)
 
         [arg] ->
@@ -257,3 +258,13 @@ isArray home name =
   home == ModuleName.array
   &&
   name == Name.array
+
+
+-- @LAMDERA
+
+
+isBytes : ModuleName.Canonical -> Name.Name -> Bool
+isBytes home name =
+  home == ModuleName.bytes
+  &&
+  name == "Bytes"

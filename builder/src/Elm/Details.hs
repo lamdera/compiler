@@ -21,8 +21,10 @@ module Elm.Details
   where
 
 
+import qualified Codec.Archive.Zip as Zip
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, takeMVar)
-import Control.Monad (liftM, liftM2, liftM3)
+import Control.Exception (IOException, handle)
+import Control.Monad (filterM, liftM, liftM2, liftM3, when)
 import Data.Coerce (coerce)
 import qualified Data.Either as Either
 import qualified Data.List as List
@@ -551,6 +553,7 @@ type Dep =
 verifyDep :: File.Writer R.PACKAGES -> Env -> MVar (Map.Map Pkg.Name (Fork.SafeMVar Dep)) -> Map.Map Pkg.Name Solver.Details -> Pkg.Name -> Solver.Details -> IO Dep
 verifyDep writer (Env key _ cache manager _ _) depsMVar solution pkg details@(Solver.Details vsn directDeps) =
   do  let fingerprint = Map.intersectionWith (\(Solver.Details v _) _ -> v) solution directDeps
+      let repair = repairPackage key cache manager pkg vsn -- @LAMDERA
       exists <- Dir.doesDirectoryExist (R.package cache pkg vsn </> "src")
       if exists
         then
@@ -559,12 +562,12 @@ verifyDep writer (Env key _ cache manager _ _) depsMVar solution pkg details@(So
                               & Lamdera.alternativeImplementation (File.readBytes dArtifactCache (R.package cache pkg vsn </> Lamdera.Version.artifacts))
               case maybeCache of
                 Nothing ->
-                  build writer key cache depsMVar pkg details fingerprint Set.empty
+                  build writer key cache solution depsMVar pkg details fingerprint Set.empty repair
 
                 Just (ArtifactCache fingerprints artifacts) ->
                   if Set.member fingerprint fingerprints
                     then Reporting.report key Reporting.DBuilt >> return (Right artifacts)
-                    else build writer key cache depsMVar pkg details fingerprint fingerprints
+                    else build writer key cache solution depsMVar pkg details fingerprint fingerprints repair
         else
           do  Reporting.report key Reporting.DRequested
               result <- downloadPackage cache manager pkg vsn
@@ -575,7 +578,7 @@ verifyDep writer (Env key _ cache manager _ _) depsMVar solution pkg details@(So
 
                 Right () ->
                   do  Reporting.report key (Reporting.DReceived pkg vsn)
-                      build writer key cache depsMVar pkg details fingerprint Set.empty
+                      build writer key cache solution depsMVar pkg details fingerprint Set.empty (return False)
 
 
 
@@ -597,18 +600,30 @@ type Fingerprint =
 -- BUILD
 
 
-build :: File.Writer R.PACKAGES -> Reporting.DKey -> R.PackageCache -> MVar (Map.Map Pkg.Name (Fork.SafeMVar Dep)) -> Pkg.Name -> Solver.Details -> Fingerprint -> Set.Set Fingerprint -> IO Dep
-build writer key cache depsMVar pkg (Solver.Details vsn _) f fs =
+-- @LAMDERA `repair` runs when the package can't be built from what is on disk. True means
+-- the package was only partly there and now is complete, so the build starts over.
+build :: File.Writer R.PACKAGES -> Reporting.DKey -> R.PackageCache -> Map.Map Pkg.Name Solver.Details -> MVar (Map.Map Pkg.Name (Fork.SafeMVar Dep)) -> Pkg.Name -> Solver.Details -> Fingerprint -> Set.Set Fingerprint -> IO Bool -> IO Dep
+build writer key cache solution depsMVar pkg details@(Solver.Details vsn _) f fs repair =
+  let
+    startOver =
+      build writer key cache solution depsMVar pkg details f fs (return False)
+
+    broken =
+      do  repaired <- repair
+          if repaired
+            then startOver
+            else
+              do  Reporting.report key Reporting.DBroken
+                  return $ Left $ Just $ Exit.BD_BadBuild pkg vsn f
+  in
   Type.Type.withSharedTables $ -- @LAMDERA the type checker's shared tables last one package build
   do  eitherOutline <- Outline.read (R.packageRoot cache pkg vsn) True
       case eitherOutline of
         Left _ ->
-          do  Reporting.report key Reporting.DBroken
-              return $ Left $ Just $ Exit.BD_BadBuild pkg vsn f
+          broken
 
         Right (Outline.App _) ->
-          do  Reporting.report key Reporting.DBroken
-              return $ Left $ Just $ Exit.BD_BadBuild pkg vsn f
+          broken
 
         Right (Outline.Pkg (Outline.PkgOutline _ _ _ _ exposed deps _ _)) ->
           do  allDeps <- readMVar depsMVar
@@ -630,10 +645,15 @@ build writer key cache depsMVar pkg (Solver.Details vsn _) f fs =
                       maybeStatuses <- traverse Fork.await =<< readMVar mvar
                       case sequence maybeStatuses of
                         Nothing ->
-                          do  Reporting.report key Reporting.DBroken
-                              return $ Left $ Just $ Exit.BD_BadBuild pkg vsn f
+                          broken
 
                         Just statuses ->
+                         do
+                         -- @LAMDERA a missing kernel file is no error here: it is taken to be another
+                         -- package's, and the generated code then has nothing to call.
+                         missing <- missingKernels cache solution statuses
+                         repaired <- if null missing then return False else repair
+                         if repaired then startOver else
                           do  rmvar <- newEmptyMVar
                               rmvars <- Fork.forkWithKey (compile pkg rmvar) statuses
 
@@ -641,13 +661,12 @@ build writer key cache depsMVar pkg (Solver.Details vsn _) f fs =
                               maybeResults <- traverse Fork.await rmvars
                               case sequence maybeResults of
                                 Nothing ->
-                                  do  Reporting.report key Reporting.DBroken
-                                      -- @LAMDERA the corrupt cache that lamdera reset is required for happens here.
+                                  do  -- @LAMDERA the corrupt cache that lamdera reset is required for happens here.
                                       -- @TODO need to figure out a nice way to add support for revealing the compilation
                                       -- error failure from the `compile` above, which _should_ be present here, but seems
                                       -- that Elm doesn't show it because in theory it _should_ be impossible (i.e. packages
                                       -- must compile to be published)
-                                      return $ Left $ Just $ Exit.BD_BadBuild pkg vsn f
+                                      broken
 
                                 Just results ->
                                   let
@@ -662,6 +681,23 @@ build writer key cache depsMVar pkg (Solver.Details vsn _) f fs =
                                       File.writeBytes writer path eArtifactCache (ArtifactCache fingerprints artifacts)
                                       Reporting.report key Reporting.DBuilt
                                       return (Right artifacts)
+
+
+
+{- @LAMDERA Kernel modules the package imports that no package of the project has.
+
+Its dependencies are not enough to go by: elm/core imports elm/json's, which it does not
+depend on, and elm-explorations/webgl elm/virtual-dom's, which it depends on through elm/html.
+-}
+missingKernels :: R.PackageCache -> Map.Map Pkg.Name Solver.Details -> Map.Map Module.Name Status -> IO [Module.Name]
+missingKernels cache solution statuses =
+  filterM isMissing [ name | (name, SKernelForeign) <- Map.toList statuses ]
+  where
+    isMissing name =
+      not . or <$> traverse (hasKernel name) (Map.toList solution)
+
+    hasKernel name (pkg, Solver.Details vsn _) =
+      File.exists (R.package cache pkg vsn </> "src" </> Module.toFilePath name <.> "js")
 
 
 
@@ -929,6 +965,38 @@ toDocs result =
 
 downloadPackage :: R.PackageCache -> Http.Manager -> Pkg.Name -> V.Version -> IO (Either Exit.PackageProblem ())
 downloadPackage cache manager pkg vsn =
+  fetchPackage manager pkg vsn (Http.writePackage (R.package cache pkg vsn))
+
+
+{- @LAMDERA A package directory with a src/ counts as complete (verifyDep). Versions up to
+1.5.1 unpacked straight into it, and `lamdera reset` on Windows could stop halfway through
+deleting it, so there are caches with packages that have some of their files. Those have
+nothing to tell them apart, so this runs only once such a package fails to build: it gets
+the package's archive again and, if files are missing or cut short, unpacks it.
+
+True if the package was damaged and now is complete. False leaves it as it was: it is not
+damaged (someone's own edits are not), or there is no network.
+-}
+repairPackage :: Reporting.DKey -> R.PackageCache -> Http.Manager -> Pkg.Name -> V.Version -> IO Bool
+repairPackage key cache manager pkg vsn =
+  handle (\e -> let _ = e :: IOException in return False) $
+  do  let home = R.package cache pkg vsn
+      result <-
+        fetchPackage manager pkg vsn $ \archive ->
+          do  damaged <- Http.isDamagedPackage home archive
+              when damaged (Http.writePackage home archive)
+              return damaged
+      case result of
+        Right True ->
+          do  Reporting.report key (Reporting.DRepaired pkg vsn)
+              return True
+
+        _ ->
+          return False
+
+
+fetchPackage :: Http.Manager -> Pkg.Name -> V.Version -> (Zip.Archive -> IO a) -> IO (Either Exit.PackageProblem a)
+fetchPackage manager pkg vsn onArchive =
   let
     url = Website.metadata pkg vsn "endpoint.json"
   in
@@ -954,7 +1022,7 @@ downloadPackage cache manager pkg vsn =
                           \(sha, archive) ->
                             if expectedHash == Http.shaToChars sha
                               || pkgsPath /= Nothing -- @LAMDERA when we're debugging with a local packages path, skip hash checking
-                            then Right <$> Http.writePackage (R.package cache pkg vsn) archive
+                            then Right <$> onArchive archive
                             else return $ Left $ Exit.PP_BadArchiveHash endpoint expectedHash (Http.shaToChars sha) Nothing
 
                       -- @LAMDERA both of those failures are usually a GitHub rename, so go find

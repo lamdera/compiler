@@ -14,6 +14,12 @@ exports.init = async function(app) {
       app.ports.receiveFromWorkerPort.send(data)
     }
 
+    // Not from inside the worker's request: when that follows a file it fetched, the worker
+    // does not listen for the answer until it is done, and would wait for it forever.
+    function respond(answer) {
+      Promise.resolve().then(() => worker.ports.receiveFromJavaScriptPort.send(answer))
+    }
+
     function interpret(code) {
       code = code.replace(
         /\$author\$project\$Lamdera\$Repl\$Interface\$jsImpl\('(.*)'\);$/gm,
@@ -21,9 +27,9 @@ exports.init = async function(app) {
       )
       try {
         const evalResult = eval(code + '\n_result;')
-        worker.ports.receiveFromJavaScriptPort.send([true, evalResult])
+        respond([true, evalResult])
       } catch (error) {
-        worker.ports.receiveFromJavaScriptPort.send([false, error.message])
+        respond([false, error.message])
       }
     }
 
@@ -38,7 +44,7 @@ exports.init = async function(app) {
         flags:
           [ ['mountPrefix', '/_c/', '']
           , ['mountLocal', '.', '.']
-          , ['mountLocal', '~/.elm', '.elm']
+          , ['mountLocal', '~/.elm', '<elm-home>']
           , ['srcDir', 'elm-stuff/lamdera', '']
           , ['start', payload, '']
           ],

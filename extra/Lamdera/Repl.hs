@@ -11,9 +11,11 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Time.Clock.POSIX as P
 import qualified Language.Haskell.TH as TH
+import Language.Haskell.TH.Syntax (addDependentFile)
 import qualified Snap.Core as S
 import qualified System.Directory as Dir
 import System.FilePath ((</>))
+import qualified System.FilePath as FP
 
 import qualified Build
 import qualified Data.NonEmptyList as NE
@@ -58,6 +60,24 @@ lamderaReplSrc :: BS.ByteString
 lamderaReplSrc = $(do
 
   let mainPaths = NE.singleton "src/Repl/Worker.elm"
+
+  -- addDependentFile: without it GHC doesn't rebuild this module when only the worker
+  -- changed, and an incremental build embeds the old one
+  let
+    elmFiles dir = do
+      entries <- fmap (dir </>) <$> Dir.listDirectory dir
+      concat <$> mapM
+        (\path -> do
+          isDir <- Dir.doesDirectoryExist path
+          if isDir then elmFiles path else pure [ path | FP.takeExtension path == ".elm" ]
+        )
+        entries
+  workerFiles <- TH.runIO $ mapM Lamdera.Relative.requireDir
+    [ "vendor" </> "elm-repl-worker" </> "src", "vendor" </> "elm-repl-worker" </> "compiler" </> "src" ]
+      >>= fmap concat . mapM elmFiles
+  mapM_ addDependentFile workerFiles
+  usesDist <- TH.runIO $ (== Just "true") <$> Lamdera.lookupEnv "GITHUB_ACTIONS"
+  if usesDist then addDependentFile ("extra" </> "dist" </> "repl-worker.js") else pure ()
 
   compilerResult <- TH.runIO $ do
     putStr "-- Compiling `src/Repl/Worker.elm` in `vendor/elm-repl-worker`..."

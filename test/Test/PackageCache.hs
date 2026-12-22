@@ -45,7 +45,26 @@ suite = tests
         pure (either (const True) (const False) failed, srcAfterFailure, files)
       expectEqual failed True
       expectEqual srcAfterFailure False
-      expectEqual (List.sort files) ["A", "C.elm"] -- A is a directory of the archive
+      expectEqual (List.sort files) ["A", "C.elm", "Elm"] -- A and Elm are directories of the archive
+
+  , scope "a package with files missing or cut short is damaged, one that was edited is not" $ do
+      let
+        whole = [entry "src/A.elm" "module A", entry "src/Elm/Kernel/A.js" "function", entry "tests/T.elm" "t"]
+        damagedAfter change = withSystemTempDirectory "lamdera-package" $ \dir -> do
+          Http.writePackage dir (archive whole)
+          change dir
+          Http.isDamagedPackage dir (archive whole)
+      results <- io $ mapM damagedAfter
+        [ \_ -> pure ()
+        , \dir -> writeFile (dir </> "src" </> "A.elm") "module A edited"
+        , \dir -> Dir.removeFile (dir </> "src" </> "A.elm")
+        , \dir -> Dir.removeFile (dir </> "src" </> "Elm" </> "Kernel" </> "A.js")
+        , \dir -> Dir.removeFile (dir </> "elm.json")
+        , \dir -> writeFile (dir </> "src" </> "A.elm") "mod"
+        , \dir -> writeFile (dir </> "src" </> "A.elm") ""
+        , \dir -> writeFile (dir </> "src" </> "A.elm") "\0\0\0\0\0\0\0\0"
+        ]
+      expectEqual results [False, False, True, True, True, True, True, True]
 
   , scope "removeAllOrNothing removes a directory" $ do
       result <- io $ withSystemTempDirectory "lamdera-reset" $ \dir -> do
@@ -85,5 +104,5 @@ entry path text =
 
 archive entries =
   foldr Zip.addEntryToArchive Zip.emptyArchive $
-    [ Zip.toEntry "root/" 0 "", Zip.toEntry "root/src/" 0 "", Zip.toEntry "root/src/A/" 0 "", Zip.toEntry "root/elm.json" 0 "{}" ]
+    [ Zip.toEntry "root/" 0 "", Zip.toEntry "root/src/" 0 "", Zip.toEntry "root/src/A/" 0 "", Zip.toEntry "root/src/Elm/Kernel/" 0 "", Zip.toEntry "root/elm.json" 0 "{}" ]
     ++ entries

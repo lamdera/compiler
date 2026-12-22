@@ -3,6 +3,7 @@ module Builder.Elm.CompilerArtifacts exposing
   ( getFingerprints
   , getInterfaces
   , getGlobalGraph
+  , getLocalGraph
   )
 
 
@@ -98,6 +99,24 @@ getGlobalGraph =
   BG.liftM2 Opt.GlobalGraph
     (dict32 (BG.fmap Opt.toGlobalComparable getGlobal) getNode)
     (dict32 getName int)
+
+
+{-| Opt.dLocalGraph, a project module's .elmo -}
+getLocalGraph : Get Opt.LocalGraph
+getLocalGraph =
+  BG.liftM3 Opt.LocalGraph
+    (maybe getMain)
+    (dict32 (BG.fmap Opt.toGlobalComparable getGlobal) getNode)
+    (dict32 getName int)
+
+
+getMain : Get Opt.Main
+getMain =
+  tagged "Main" <| \tag ->
+  case tag of
+    0 -> Just <| BG.return Opt.Static
+    1 -> Just <| BG.liftM3 (\vars tipe -> Opt.Dynamic (toCan vars tipe)) getVars (getType ()) getExpr
+    _ -> Nothing
 
 
 
@@ -449,7 +468,18 @@ getTypeRef (TypeTable ref types) =
 
 getTypeEntry : TypeTable -> Get IType
 getTypeEntry table =
-  let ref = getTypeRef table in
+  getTypeWith (getTypeRef table)
+
+
+{-| I.dType: a type outside an interface, written in place -}
+getType : () -> Get IType
+getType () =
+  BG.bind (BG.return ()) (\_ -> getTypeWith (getType ()))
+
+
+{-| A type, given how its child types are written -}
+getTypeWith : Get IType -> Get IType
+getTypeWith ref =
   tagged "Type" <| \tag ->
   case tag of
     0 -> Just <| BG.liftM3 ILambda ref ref (list8 ref)
