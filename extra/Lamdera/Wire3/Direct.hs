@@ -68,6 +68,7 @@ import Data.FileEmbed (bsToExp)
 import Language.Haskell.TH (runIO)
 import Language.Haskell.TH.Syntax (addDependentFile)
 import System.IO.Unsafe (unsafePerformIO)
+import GHC.Conc (par)
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 import qualified System.Environment as Env
 
@@ -1036,7 +1037,14 @@ runtimeGlobal =
   Opt.Global (keyHome wireHome) (Name.fromChars "$w3direct")
 
 
-type Key = (Home, String)
+-- A type, by its module and its name. (Not the strings the IR has them in: there is one per
+-- type of every module, and comparing those took a good part of replaceCodecs.)
+type Key = Opt.Global
+
+
+keyOf :: Home -> String -> Key
+keyOf home typeName =
+  Opt.Global (keyHome home) (Name.fromChars typeName)
 
 
 data Ctx =
@@ -1117,7 +1125,7 @@ codecRefs (Codec _ body) =
         WPair a b -> goW a (goW b acc)
         WTriple a b c -> goW a (goW b (goW c acc))
         WRecord fs -> foldr (goW . snd) acc fs
-        WRef home t args -> foldr goW (Set.insert (home, t) acc) args
+        WRef home t args -> foldr goW (Set.insert (keyOf home t) acc) args
         _ -> acc
 
 
@@ -1154,16 +1162,32 @@ replaceCodecsWith maybeCache mode graph =
 
     storedOf :: Read a => String -> (CodecCache -> Map.Map Opt.Global (BS.ByteString, Maybe a)) -> Parser a -> Map.Map Opt.Global (BS.ByteString, Maybe a)
     storedOf prefix field parser =
-      Map.foldrWithKey
-        (\global@(Opt.Global _ name) node acc ->
-            case (List.isPrefixOf prefix (Name.toChars name), node) of
-              (True, Opt.Kernel [K.JS bs] _) ->
-                let parsed = reuse field parser global bs in
-                parsed `seq` MapS.insert global (bs, parsed) acc
-              _ -> acc
-        )
-        Map.empty
-        graph
+      -- (the node first: few of them are a single piece of JS, and that is quicker to see than the name)
+      Map.fromDistinctAscList $ inParallel $
+        Map.foldrWithKey
+          (\global@(Opt.Global _ name) node acc ->
+              case node of
+                Opt.Kernel [K.JS bs] _ | List.isPrefixOf prefix (Name.toChars name) ->
+                  (global, (bs, reuse field parser global bs)) : acc
+                _ -> acc
+          )
+          []
+          graph
+
+    -- each one is read on its own, so on every core, a chunk at a time
+    inParallel :: [(Opt.Global, (BS.ByteString, Maybe a))] -> [(Opt.Global, (BS.ByteString, Maybe a))]
+    inParallel entries =
+      let
+        chunks = chunksOf 32 entries
+        readAll chunk = List.foldl' (\() (_, (_, parsed)) -> parsed `seq` ()) () chunk
+        work = map readAll chunks
+      in
+      foldr par () work `seq` List.foldl' seq () work `seq` entries
+
+    chunksOf n list =
+      case splitAt n list of
+        ([], _) -> []
+        (chunk, rest) -> chunk : chunksOf n rest
 
     storedIrs = storedOf "w3_ir_" _ccIrs pIR
     storedUnsafe = storedOf "w3_iru_" _ccUnsafe pCodec
@@ -1173,7 +1197,7 @@ replaceCodecsWith maybeCache mode graph =
       Map.foldrWithKey
         (\(Opt.Global home name) (_, parsed) acc ->
             case (List.stripPrefix prefix (Name.toChars name), parsed) of
-              (Just typeName, Just value) -> Map.insert (homeOf home, typeName) value acc
+              (Just typeName, Just value) -> Map.insert (Opt.Global home (Name.fromChars typeName)) value acc
               _ -> acc
         )
         Map.empty
@@ -1223,17 +1247,20 @@ replaceCodecsWith maybeCache mode graph =
     renderedDecoders = renderAll (_famElm validatingFam) renderDecoderNode validatingFam decoders
     renderedUnsafe = renderAll (_famElm unsafeFam) renderDecoderNode unsafeFam unsafeDecoders
 
-    insertRendered prefix rendered acc0 =
+    -- (by node name, each family on its own core)
+    nodesOf prefix rendered =
       Map.foldrWithKey
         (\key (Rendered _ _ node) acc -> Map.insert (codecGlobal prefix key) node acc)
-        acc0
+        Map.empty
         rendered
 
-    withEncoders =
-      insertRendered "w3_encode_" renderedEncoders graph
+    encoderNodes = nodesOf "w3_encode_" renderedEncoders
+    decoderNodes = nodesOf (_famElm validatingFam) renderedDecoders
+    unsafeNodes = nodesOf (_famElm unsafeFam) renderedUnsafe
 
     withDecoders =
-      insertRendered (_famElm unsafeFam) renderedUnsafe (insertRendered (_famElm validatingFam) renderedDecoders withEncoders)
+      unsafeNodes `par` encoderNodes `par` decoderNodes `seq`
+        Map.union encoderNodes (Map.union decoderNodes (Map.union unsafeNodes graph))
 
     newCache =
       fmap
@@ -1275,7 +1302,7 @@ replaceCodecsWith maybeCache mode graph =
             (_, Just t, _) -> [(Map.keysSet decoders, t)]
             (_, _, Just t) -> [(Map.keysSet unsafeDecoders, t)]
             _ -> []
-      , not (Set.member (homeOf home, t) direct)
+      , not (Set.member (Opt.Global home (Name.fromChars t)) direct)
       ]
     report =
       if debugEnabled
@@ -1307,7 +1334,7 @@ fixReplaceable graph prefix candidates =
         (\n ->
             let s = Name.toChars n in
             case List.stripPrefix prefix s of
-              Just t -> Just (homeOf home, t)
+              Just t -> Just (Opt.Global home (Name.fromChars t))
               Nothing -> Nothing
         )
         names
@@ -1344,8 +1371,8 @@ keyHome (author, project, modul) =
 
 
 codecGlobal :: String -> Key -> Opt.Global
-codecGlobal prefix (home, typeName) =
-  Opt.Global (keyHome home) (Name.fromChars (prefix ++ typeName))
+codecGlobal prefix (Opt.Global home typeName) =
+  Opt.Global home (Name.fromChars (prefix ++ Name.toChars typeName))
 
 
 elmGlobal :: Home -> String -> Opt.Global
@@ -1665,7 +1692,7 @@ enc ctx env d w v =
       return [lookupEnv env a ++ "(" ++ v ++ ");"]
 
     WRef home t args ->
-      let key = (home, t) in
+      let key = keyOf home t in
       if directArity ctx key == Just (length args)
         then
           do  fns <- traverse (encFnExpr ctx env) args
@@ -1717,9 +1744,9 @@ encFnExpr :: Ctx -> Env -> W -> R String
 encFnExpr ctx env w =
   case w of
     WTVar a -> return (lookupEnv env a)
-    WRef home t [] | directArity ctx (home, t) == Just 0 ->
-      do  dep (codecGlobal "w3_encode_" (home, t))
-          return (directEncName (home, t))
+    WRef home t [] | directArity ctx (keyOf home t) == Just 0 ->
+      do  dep (codecGlobal "w3_encode_" (keyOf home t))
+          return (directEncName (keyOf home t))
     _ ->
       do  body <- enc ctx env 0 w "x"
           let fn = "function (x) {\n" ++ unlines (indent body) ++ "}"
@@ -1736,7 +1763,7 @@ elmEncExpr :: Ctx -> Env -> W -> R String
 elmEncExpr ctx env w =
   case w of
     WRef home t [] ->
-      do  let g = codecGlobal "w3_encode_" (home, t)
+      do  let g = codecGlobal "w3_encode_" (keyOf home t)
           dep g
           return (globalJs g)
     _ ->
@@ -1759,10 +1786,10 @@ encUnion :: Ctx -> Env -> String -> Int -> [Alt] -> String -> R [String]
 encUnion ctx env opts width alts v =
   let
     mode = _mode ctx
-    (home, _) = _key ctx
+    Opt.Global home _ = _key ctx
     writeTag i = if width == 1 then "_W3_u8(" ++ show i ++ ");" else "_W3_u16(" ++ show i ++ ");"
     -- @LAMDERA Elm 0.19.4 tags: the declaration index, as before (Expr.tagToInt only looks at that)
-    prodTag (Alt name index _) = show (Expr.tagToInt (keyHome home) (Name.fromChars name) (Tag.addSize Tag.Four (fromIntegral index)))
+    prodTag (Alt name index _) = show (Expr.tagToInt home (Name.fromChars name) (Tag.addSize Tag.Four (fromIntegral index)))
     caseLabel alt@(Alt name _ _) = if isProd mode then prodTag alt else "'" ++ name ++ "'"
   in
   case (opts, alts) of
@@ -1861,8 +1888,8 @@ decBody dc body k =
     -- read after the value, so the bytes consumed are the same as without validation.
     BValidate validator inner ->
       do  let mode = _mode (_dctx dc)
-              (home, _) = _key (_dctx dc)
-              g = elmGlobal home validator
+              Opt.Global home _ = _key (_dctx dc)
+              g = Opt.Global home (Name.fromChars validator)
               gDebug = elmGlobal wireHome "debug"
           dep g
           dep gDebug
@@ -2068,7 +2095,7 @@ decE dc w =
     WTVar a -> return (lookupEnv env a ++ "()")
 
     WRef home t args ->
-      let key = (home, t) in
+      let key = keyOf home t in
       if directArity ctx key == Just (length args)
         then
           do  fns <- traverse (decFnExpr dc) args
@@ -2115,9 +2142,9 @@ decFnExpr dc w =
   let ctx = _dctx dc in
   case w of
     WTVar a -> return (lookupEnv (_denv dc) a)
-    WRef home t [] | directArity ctx (home, t) == Just 0 ->
-      do  dep (codecGlobal (_famElm (_fam ctx)) (home, t))
-          return (directDecName (_fam ctx) (home, t))
+    WRef home t [] | directArity ctx (keyOf home t) == Just 0 ->
+      do  dep (codecGlobal (_famElm (_fam ctx)) (keyOf home t))
+          return (directDecName (_fam ctx) (keyOf home t))
     _ ->
       do  e <- decE dc w
           let fn = "function () { return " ++ e ++ "; }"
@@ -2133,7 +2160,7 @@ elmDecExpr :: DCtx -> W -> R String
 elmDecExpr dc w =
   case w of
     WRef home t [] ->
-      do  let g = codecGlobal (_famElm (_fam (_dctx dc))) (home, t)
+      do  let g = codecGlobal (_famElm (_fam (_dctx dc))) (keyOf home t)
           dep g
           return (globalJs g)
     _ ->
@@ -2146,14 +2173,14 @@ elmDecExpr dc w =
 decUnion :: DCtx -> Int -> [Alt] -> (String -> String) -> R [String]
 decUnion dc width alts k =
   let
-    (home, _) = _key (_dctx dc)
+    Opt.Global home _ = _key (_dctx dc)
     readTag = if width == 1 then "_W3_ru8()" else "_W3_ru16()"
   in
   do  branches <-
         traverse
           (\(tag, Alt name _ params) ->
               do  args <- traverse (decE dc) params
-                  let g = elmGlobal home name
+                  let g = Opt.Global home (Name.fromChars name)
                       ctorExpr =
                         case args of
                           [] -> globalJs g

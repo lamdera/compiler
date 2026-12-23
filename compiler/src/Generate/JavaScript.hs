@@ -16,6 +16,7 @@ import qualified Data.ByteString.Builder as B
 import qualified Data.ByteString.Lazy as BSL -- @LAMDERA
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#) -- @LAMDERA
 import Data.Monoid ((<>))
+import GHC.Conc (par) -- @LAMDERA
 import qualified Data.List as List
 import qualified Data.Map as Map
 import qualified Data.Map.Utils as Map
@@ -55,7 +56,10 @@ type Mains = Map.Map ModuleName.Canonical Opt.Main
 
 generate :: Mode.Mode -> Opt.GlobalGraph -> Mains -> B.Builder
 generate mode globalGraph mains =
-  fst (generateFrom emptyState mode globalGraph mains) -- @LAMDERA see generateCached
+  -- @LAMDERA see generateCached. Asking for the builder starts the traversal on another core,
+  -- so the caller can do something else before it writes.
+  let (builder, state) = generateFrom emptyState mode globalGraph mains in
+  state `par` builder
 
 
 -- @LAMDERA the original `generate`, from a given starting state
@@ -181,6 +185,8 @@ data State =
   State
     { _revKernels :: [B.Builder]
     , _revBuilders :: [B.Builder]
+    , _pending :: [B.Builder] -- @LAMDERA see sparkPending (last first, all after _revBuilders)
+    , _pendingSize :: !Int -- @LAMDERA
     , _seenGlobals :: Set.Set Opt.Global
     , _caching :: !Caching -- @LAMDERA see JS CACHE
     }
@@ -188,12 +194,36 @@ data State =
 
 emptyState :: State
 emptyState =
-  State mempty [] Set.empty NoCaching
+  State mempty [] [] 0 Set.empty NoCaching
 
 
 stateToBuilder :: State -> B.Builder
-stateToBuilder (State revKernels revBuilders _ _) =
-  prependBuilders revKernels (prependBuilders revBuilders mempty)
+stateToBuilder state@(State { _revKernels = revKernels }) =
+  prependBuilders revKernels (prependBuilders (_revBuilders (sparkPending state)) mempty)
+
+
+{-| @LAMDERA Working out the JS of a definition is nearly all the work of writing it, and
+each one is worked out on its own: only the order comes from the traversal. So the
+traversal hands them over in chunks, which the other cores render while it goes on.
+
+One spark is a chunk rather than a definition because most definitions are tiny, and a
+capability only holds 4096 sparks. A spark that nobody takes is rendered when the output
+is written, as it always was.
+-}
+sparkPending :: State -> State
+sparkPending state =
+  case _pending state of
+    [] ->
+      state
+
+    pending ->
+      let rendered = strictBytes (prependBuilders pending mempty) in
+      rendered `par` state { _revBuilders = B.byteString rendered : _revBuilders state, _pending = [], _pendingSize = 0 }
+
+
+chunkSize :: Int
+chunkSize =
+  64
 
 
 prependBuilders :: [B.Builder] -> B.Builder -> B.Builder
@@ -206,12 +236,12 @@ prependBuilders revBuilders monolith =
 
 
 addGlobal :: Mode.Mode -> Graph -> State -> Opt.Global -> State
-addGlobal mode graph state@(State revKernels builders seen caching) global =
-  if Set.member global seen then
+addGlobal mode graph state global =
+  if Set.member global (_seenGlobals state) then
     state
   else
     addGlobalHelp mode graph global $
-      State revKernels builders (Set.insert global seen) caching
+      state { _seenGlobals = Set.insert global (_seenGlobals state) }
 
 
 addGlobalHelp :: Mode.Mode -> Graph -> Opt.Global -> State -> State
@@ -294,13 +324,23 @@ addStmt state stmt =
 
 
 addBuilder :: State -> B.Builder -> State
-addBuilder (State revKernels revBuilders seen caching) builder =
-  State revKernels (builder:revBuilders) seen caching
+addBuilder state builder =
+  let
+    added = state { _pending = builder : _pending state, _pendingSize = _pendingSize state + 1 }
+  in
+  if _pendingSize added >= chunkSize then sparkPending added else added
+
+
+-- @LAMDERA addBuilder, for JS that is rendered already (see JS CACHE)
+addBytes :: State -> BS.ByteString -> State
+addBytes state bytes =
+  let flushed = sparkPending state in
+  flushed { _revBuilders = B.byteString bytes : _revBuilders flushed }
 
 
 addKernel :: State -> B.Builder -> State
-addKernel (State revKernels revBuilders seen caching) kernel =
-  State (kernel:revKernels) revBuilders seen caching
+addKernel state kernel =
+  state { _revKernels = kernel : _revKernels state }
 
 
 var :: Opt.Global -> Expr.Code -> JS.Stmt
@@ -851,7 +891,7 @@ addStmtFor kind argLookup global node deps state stmt =
 
         CachedStmt _ _ bytes = entry
       in
-      addBuilder (state { _caching = Caching old (Map.insert global entry new) (Emitted global kind bytes deps : stmts) kernels }) (B.byteString bytes)
+      addBytes (state { _caching = Caching old (Map.insert global entry new) (Emitted global kind bytes deps : stmts) kernels }) bytes
 
 
 -- addKernel, through the cache
@@ -885,7 +925,7 @@ addRecorded kind global deps state stmt =
 
     Caching old new stmts kernels ->
       let bytes = strictBytes (JS.stmtToBuilder stmt) in
-      addBuilder (state { _caching = Caching old new (Emitted global kind bytes deps : stmts) kernels }) (B.byteString bytes)
+      addBytes (state { _caching = Caching old new (Emitted global kind bytes deps : stmts) kernels }) bytes
 
 
 addLink :: Opt.Global -> Opt.Global -> State -> State
