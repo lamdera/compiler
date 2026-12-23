@@ -49,7 +49,7 @@ suite = tests
       migrations <- io $ Lamdera.Evergreen.MigrationHarness.getMigrationsSequence [] nextVersion 3
       expectEqualTextTrimmed (Lamdera.Evergreen.MigrationHarness.historicMigrations migrations nextVersion "BackendModel") [text|
         1 ->
-            decodeType 5 2 bytes T2.w3_decode_BackendModel
+            decodeType 5 2 bytes T2.w3_unsafe_decode_BackendModel
                 |> upgradeSucceeds
                 |> otherwiseError
       |]
@@ -59,13 +59,13 @@ suite = tests
       migrations <- io $ Lamdera.Evergreen.MigrationHarness.getMigrationsSequence ["V2.elm"] nextVersion 3
       expectEqualTextTrimmed (Lamdera.Evergreen.MigrationHarness.historicMigrations migrations nextVersion "BackendModel") [text|
         1 ->
-            decodeType 5 1 bytes T1.w3_decode_BackendModel
-                |> thenMigrateModel 5 M2.backendModel T1.w3_encode_BackendModel T2.w3_decode_BackendModel 2
-                |> thenMigrateModel 5 (always ModelUnchanged) T2.w3_encode_BackendModel T3.w3_decode_BackendModel 3
+            decodeType 5 1 bytes T1.w3_unsafe_decode_BackendModel
+                |> thenMigrateModel 5 M2.backendModel T1.w3_encode_BackendModel T2.w3_unsafe_decode_BackendModel 2
+                |> thenMigrateModel 5 (always ModelUnchanged) T2.w3_encode_BackendModel T3.w3_unsafe_decode_BackendModel 3
                 |> upgradeSucceeds
                 |> otherwiseError
         2 ->
-            decodeType 5 3 bytes T3.w3_decode_BackendModel
+            decodeType 5 3 bytes T3.w3_unsafe_decode_BackendModel
                 |> upgradeSucceeds
                 |> otherwiseError
       |]
@@ -89,11 +89,11 @@ suite = tests
         expectEqualTextTrimmed (Lamdera.Evergreen.MigrationHarness.historicMigrations migrations nextVersion "BackendModel")
         [text|
           60 ->
-              decodeType 5 62 bytes T62.w3_decode_BackendModel
+              decodeType 5 62 bytes T62.w3_unsafe_decode_BackendModel
                   |> upgradeSucceeds
                   |> otherwiseError
           61 ->
-              decodeType 5 62 bytes T62.w3_decode_BackendModel
+              decodeType 5 62 bytes T62.w3_unsafe_decode_BackendModel
                   |> upgradeSucceeds
                   |> otherwiseError
         |]
@@ -117,13 +117,13 @@ suite = tests
         expectEqualTextTrimmed (Lamdera.Evergreen.MigrationHarness.historicMigrations migrations nextVersion "BackendModel")
         [text|
           60 ->
-              decodeType 5 57 bytes T57.w3_decode_BackendModel
-                  |> thenMigrateModel 5 M62.backendModel T57.w3_encode_BackendModel T62.w3_decode_BackendModel 62
+              decodeType 5 57 bytes T57.w3_unsafe_decode_BackendModel
+                  |> thenMigrateModel 5 M62.backendModel T57.w3_encode_BackendModel T62.w3_unsafe_decode_BackendModel 62
                   |> upgradeSucceeds
                   |> otherwiseError
           61 ->
-              decodeType 5 57 bytes T57.w3_decode_BackendModel
-                  |> thenMigrateModel 5 M62.backendModel T57.w3_encode_BackendModel T62.w3_decode_BackendModel 62
+              decodeType 5 57 bytes T57.w3_unsafe_decode_BackendModel
+                  |> thenMigrateModel 5 M62.backendModel T57.w3_encode_BackendModel T62.w3_unsafe_decode_BackendModel 62
                   |> upgradeSucceeds
                   |> otherwiseError
         |]
@@ -143,10 +143,26 @@ suite = tests
 
           module LamderaGenerated exposing (..)
 
+          import Lamdera exposing (sendToFrontend)
           import Lamdera.Migrations exposing (..)
           import Lamdera.Wire3 exposing (Bytes, Decoder, Encoder, bytesDecode, bytesEncode)
           import LamderaHelpers exposing (..)
           import Types as T1
+
+
+          {-| All local call-sites to this function will get replaced by the compiler
+          to point to Lamdera.Effect.unsafeCoerce instead, and this def will be removed
+          See lamdera-compiler/extra/Lamdera/Evergreen/ModifyAST.hs
+          -}
+          unsafeCoerce : a -> b
+          unsafeCoerce =
+              let
+                  -- This is a hack to ensure the Lamdera.Effect module gets included
+                  -- in overall compile scope given we cannot reference it directly
+                  forceInclusion =
+                      sendToFrontend
+              in
+              Debug.todo "unsafeCoerce"
 
 
           currentVersion : Int
@@ -162,7 +178,7 @@ suite = tests
           decodeAndUpgradeBackendModel version bytes =
               case version of
                   1 ->
-                      decodeType 5 version bytes T1.w3_decode_BackendModel
+                      decodeType 5 version bytes T1.w3_unsafe_decode_BackendModel
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -174,7 +190,7 @@ suite = tests
           decodeAndUpgradeFrontendModel version bytes =
               case version of
                   1 ->
-                      decodeType 4 version bytes T1.w3_decode_FrontendModel
+                      decodeType 4 version bytes T1.w3_unsafe_decode_FrontendModel
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -186,7 +202,7 @@ suite = tests
           decodeAndUpgradeFrontendMsg version bytes =
               case version of
                   1 ->
-                      decodeType 0 version bytes T1.w3_decode_FrontendMsg
+                      decodeType 0 version bytes T1.w3_unsafe_decode_FrontendMsg
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -198,7 +214,7 @@ suite = tests
           decodeAndUpgradeToBackend version bytes =
               case version of
                   1 ->
-                      decodeType 1 version bytes T1.w3_decode_ToBackend
+                      decodeType 1 version bytes T1.w3_unsafe_decode_ToBackend
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -210,7 +226,7 @@ suite = tests
           decodeAndUpgradeBackendMsg version bytes =
               case version of
                   1 ->
-                      decodeType 2 version bytes T1.w3_decode_BackendMsg
+                      decodeType 2 version bytes T1.w3_unsafe_decode_BackendMsg
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -222,7 +238,7 @@ suite = tests
           decodeAndUpgradeToFrontend version bytes =
               case version of
                   1 ->
-                      decodeType 3 version bytes T1.w3_decode_ToFrontend
+                      decodeType 3 version bytes T1.w3_unsafe_decode_ToFrontend
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -248,10 +264,26 @@ suite = tests
 
           import Evergreen.Migrate.V2 as M2
           import Evergreen.V1.Types as T1
+          import Lamdera exposing (sendToFrontend)
           import Lamdera.Migrations exposing (..)
           import Lamdera.Wire3 exposing (Bytes, Decoder, Encoder, bytesDecode, bytesEncode)
           import LamderaHelpers exposing (..)
           import Types as T2
+
+
+          {-| All local call-sites to this function will get replaced by the compiler
+          to point to Lamdera.Effect.unsafeCoerce instead, and this def will be removed
+          See lamdera-compiler/extra/Lamdera/Evergreen/ModifyAST.hs
+          -}
+          unsafeCoerce : a -> b
+          unsafeCoerce =
+              let
+                  -- This is a hack to ensure the Lamdera.Effect module gets included
+                  -- in overall compile scope given we cannot reference it directly
+                  forceInclusion =
+                      sendToFrontend
+              in
+              Debug.todo "unsafeCoerce"
 
 
           currentVersion : Int
@@ -263,21 +295,29 @@ suite = tests
           -}
           upgradeBackendModelPrevious : previousModel -> UpgradeResult T2.BackendModel T2.BackendMsg
           upgradeBackendModelPrevious model_v1 =
-              unsafeCoerce model_v1
-                  |> M2.backendModel
+              case unsafeCoerce model_v1 |> M2.backendModel of
+                  ModelMigrated ( newValue, cmds ) ->
+                      Upgraded ( newValue, cmds )
+
+                  ModelReset ->
+                      Reset
+
+                  ModelUnchanged ->
+                      -- Should be impossible in this context
+                      unchanged model_v1
 
 
           decodeAndUpgradeBackendModel : Int -> Bytes -> UpgradeResult T2.BackendModel T2.BackendMsg
           decodeAndUpgradeBackendModel version bytes =
               case version of
                   1 ->
-                      decodeType 5 1 bytes T1.w3_decode_BackendModel
-                          |> thenMigrateModel 5 M2.backendModel T1.w3_encode_BackendModel T2.w3_decode_BackendModel 2
+                      decodeType 5 1 bytes T1.w3_unsafe_decode_BackendModel
+                          |> thenMigrateModel 5 M2.backendModel T1.w3_encode_BackendModel T2.w3_unsafe_decode_BackendModel 2
                           |> upgradeSucceeds
                           |> otherwiseError
 
                   2 ->
-                      decodeType 5 version bytes T2.w3_decode_BackendModel
+                      decodeType 5 version bytes T2.w3_unsafe_decode_BackendModel
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -289,13 +329,13 @@ suite = tests
           decodeAndUpgradeFrontendModel version bytes =
               case version of
                   1 ->
-                      decodeType 4 1 bytes T1.w3_decode_FrontendModel
-                          |> thenMigrateModel 4 M2.frontendModel T1.w3_encode_FrontendModel T2.w3_decode_FrontendModel 2
+                      decodeType 4 1 bytes T1.w3_unsafe_decode_FrontendModel
+                          |> thenMigrateModel 4 M2.frontendModel T1.w3_encode_FrontendModel T2.w3_unsafe_decode_FrontendModel 2
                           |> upgradeSucceeds
                           |> otherwiseError
 
                   2 ->
-                      decodeType 4 version bytes T2.w3_decode_FrontendModel
+                      decodeType 4 version bytes T2.w3_unsafe_decode_FrontendModel
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -307,13 +347,13 @@ suite = tests
           decodeAndUpgradeFrontendMsg version bytes =
               case version of
                   1 ->
-                      decodeType 0 1 bytes T1.w3_decode_FrontendMsg
-                          |> thenMigrateMsg 0 M2.frontendMsg T1.w3_encode_FrontendMsg T2.w3_decode_FrontendMsg 2
+                      decodeType 0 1 bytes T1.w3_unsafe_decode_FrontendMsg
+                          |> thenMigrateMsg 0 M2.frontendMsg T1.w3_encode_FrontendMsg T2.w3_unsafe_decode_FrontendMsg 2
                           |> upgradeSucceeds
                           |> otherwiseError
 
                   2 ->
-                      decodeType 0 version bytes T2.w3_decode_FrontendMsg
+                      decodeType 0 version bytes T2.w3_unsafe_decode_FrontendMsg
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -325,13 +365,13 @@ suite = tests
           decodeAndUpgradeToBackend version bytes =
               case version of
                   1 ->
-                      decodeType 1 1 bytes T1.w3_decode_ToBackend
-                          |> thenMigrateMsg 1 M2.toBackend T1.w3_encode_ToBackend T2.w3_decode_ToBackend 2
+                      decodeType 1 1 bytes T1.w3_unsafe_decode_ToBackend
+                          |> thenMigrateMsg 1 M2.toBackend T1.w3_encode_ToBackend T2.w3_unsafe_decode_ToBackend 2
                           |> upgradeSucceeds
                           |> otherwiseError
 
                   2 ->
-                      decodeType 1 version bytes T2.w3_decode_ToBackend
+                      decodeType 1 version bytes T2.w3_unsafe_decode_ToBackend
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -343,13 +383,13 @@ suite = tests
           decodeAndUpgradeBackendMsg version bytes =
               case version of
                   1 ->
-                      decodeType 2 1 bytes T1.w3_decode_BackendMsg
-                          |> thenMigrateMsg 2 M2.backendMsg T1.w3_encode_BackendMsg T2.w3_decode_BackendMsg 2
+                      decodeType 2 1 bytes T1.w3_unsafe_decode_BackendMsg
+                          |> thenMigrateMsg 2 M2.backendMsg T1.w3_encode_BackendMsg T2.w3_unsafe_decode_BackendMsg 2
                           |> upgradeSucceeds
                           |> otherwiseError
 
                   2 ->
-                      decodeType 2 version bytes T2.w3_decode_BackendMsg
+                      decodeType 2 version bytes T2.w3_unsafe_decode_BackendMsg
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -361,13 +401,13 @@ suite = tests
           decodeAndUpgradeToFrontend version bytes =
               case version of
                   1 ->
-                      decodeType 3 1 bytes T1.w3_decode_ToFrontend
-                          |> thenMigrateMsg 3 M2.toFrontend T1.w3_encode_ToFrontend T2.w3_decode_ToFrontend 2
+                      decodeType 3 1 bytes T1.w3_unsafe_decode_ToFrontend
+                          |> thenMigrateMsg 3 M2.toFrontend T1.w3_encode_ToFrontend T2.w3_unsafe_decode_ToFrontend 2
                           |> upgradeSucceeds
                           |> otherwiseError
 
                   2 ->
-                      decodeType 3 version bytes T2.w3_decode_ToFrontend
+                      decodeType 3 version bytes T2.w3_unsafe_decode_ToFrontend
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -375,29 +415,15 @@ suite = tests
                       UnknownVersion ( version, "ToFrontend", bytes )
         |]
 
-      scope "compile and run" $ do
-        project <- io $ Lamdera.Relative.requireDir "test/scenario-migration-generate"
-        let
-          helpers = "src/LamderaHelpers.elm"
-          target = "src/LamderaGenerated.elm"
-          filenames = [target]
+      scope "compile" $ withProjectCopy "test/scenario-migration-harness" $ \project -> do
+        helpers <- io $ Lamdera.Relative.requireFile "TestMigrationHarness" "test/check-stub/src/LamderaHelpers.elm"
+        io $ do
+          writeUtf8 (project <> "/src/LamderaGenerated.elm") result
+          copyFile helpers (project <> "/src/LamderaHelpers.elm")
 
-          setup = do
-            writeUtf8 (project <> target) result
-            cp (withRuntimeRoot ("runtime/" <> helpers)) (project <> helpers)
+        compilationStdout <- catchOutput $ Lamdera.Compile.makeDev project ["src/LamderaGenerated.elm"]
 
-          cleanup _ = do
-            rm (project <> target)
-            rm (project <> helpers)
-
-          test _ = do
-
-            compilationStdout <- catchOutput $
-              Lamdera.Compile.makeDev (withCompilerRoot "test/scenario-migration-generate") filenames
-
-            compilationStdout `expectTextDoesNotContain` "I cannot find a `unsafeCoerce` variable"
-
-        using setup cleanup test
+        compilationStdout `expectTextContains` "Success!"
 
 
   , scope "full first - (WithoutMigrations 2)" $ do
@@ -415,10 +441,26 @@ suite = tests
           module LamderaGenerated exposing (..)
 
           import Evergreen.V1.Types as T1
+          import Lamdera exposing (sendToFrontend)
           import Lamdera.Migrations exposing (..)
           import Lamdera.Wire3 exposing (Bytes, Decoder, Encoder, bytesDecode, bytesEncode)
           import LamderaHelpers exposing (..)
           import Types as T2
+
+
+          {-| All local call-sites to this function will get replaced by the compiler
+          to point to Lamdera.Effect.unsafeCoerce instead, and this def will be removed
+          See lamdera-compiler/extra/Lamdera/Evergreen/ModifyAST.hs
+          -}
+          unsafeCoerce : a -> b
+          unsafeCoerce =
+              let
+                  -- This is a hack to ensure the Lamdera.Effect module gets included
+                  -- in overall compile scope given we cannot reference it directly
+                  forceInclusion =
+                      sendToFrontend
+              in
+              Debug.todo "unsafeCoerce"
 
 
           currentVersion : Int
@@ -437,12 +479,12 @@ suite = tests
           decodeAndUpgradeBackendModel version bytes =
               case version of
                   1 ->
-                      decodeType 5 2 bytes T2.w3_decode_BackendModel
+                      decodeType 5 2 bytes T2.w3_unsafe_decode_BackendModel
                           |> upgradeSucceeds
                           |> otherwiseError
 
                   2 ->
-                      decodeType 5 version bytes T2.w3_decode_BackendModel
+                      decodeType 5 version bytes T2.w3_unsafe_decode_BackendModel
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -454,12 +496,12 @@ suite = tests
           decodeAndUpgradeFrontendModel version bytes =
               case version of
                   1 ->
-                      decodeType 4 2 bytes T2.w3_decode_FrontendModel
+                      decodeType 4 2 bytes T2.w3_unsafe_decode_FrontendModel
                           |> upgradeSucceeds
                           |> otherwiseError
 
                   2 ->
-                      decodeType 4 version bytes T2.w3_decode_FrontendModel
+                      decodeType 4 version bytes T2.w3_unsafe_decode_FrontendModel
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -471,12 +513,12 @@ suite = tests
           decodeAndUpgradeFrontendMsg version bytes =
               case version of
                   1 ->
-                      decodeType 0 2 bytes T2.w3_decode_FrontendMsg
+                      decodeType 0 2 bytes T2.w3_unsafe_decode_FrontendMsg
                           |> upgradeSucceeds
                           |> otherwiseError
 
                   2 ->
-                      decodeType 0 version bytes T2.w3_decode_FrontendMsg
+                      decodeType 0 version bytes T2.w3_unsafe_decode_FrontendMsg
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -488,12 +530,12 @@ suite = tests
           decodeAndUpgradeToBackend version bytes =
               case version of
                   1 ->
-                      decodeType 1 2 bytes T2.w3_decode_ToBackend
+                      decodeType 1 2 bytes T2.w3_unsafe_decode_ToBackend
                           |> upgradeSucceeds
                           |> otherwiseError
 
                   2 ->
-                      decodeType 1 version bytes T2.w3_decode_ToBackend
+                      decodeType 1 version bytes T2.w3_unsafe_decode_ToBackend
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -505,12 +547,12 @@ suite = tests
           decodeAndUpgradeBackendMsg version bytes =
               case version of
                   1 ->
-                      decodeType 2 2 bytes T2.w3_decode_BackendMsg
+                      decodeType 2 2 bytes T2.w3_unsafe_decode_BackendMsg
                           |> upgradeSucceeds
                           |> otherwiseError
 
                   2 ->
-                      decodeType 2 version bytes T2.w3_decode_BackendMsg
+                      decodeType 2 version bytes T2.w3_unsafe_decode_BackendMsg
                           |> upgradeIsCurrent
                           |> otherwiseError
 
@@ -522,12 +564,12 @@ suite = tests
           decodeAndUpgradeToFrontend version bytes =
               case version of
                   1 ->
-                      decodeType 3 2 bytes T2.w3_decode_ToFrontend
+                      decodeType 3 2 bytes T2.w3_unsafe_decode_ToFrontend
                           |> upgradeSucceeds
                           |> otherwiseError
 
                   2 ->
-                      decodeType 3 version bytes T2.w3_decode_ToFrontend
+                      decodeType 3 version bytes T2.w3_unsafe_decode_ToFrontend
                           |> upgradeIsCurrent
                           |> otherwiseError
 

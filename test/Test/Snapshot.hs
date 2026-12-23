@@ -14,6 +14,7 @@ import EasyTest
 import Lamdera
 import Lamdera.Evergreen.Snapshot
 import NeatInterpolation
+import Test.Helpers
 import qualified Test.Lamdera
 import qualified Lamdera.Compile
 import qualified Lamdera.Relative
@@ -22,9 +23,8 @@ import qualified Lamdera.Relative
 all = EasyTest.run suite
 
 
-generationFileCheck :: String -> String -> Text -> Test ()
-generationFileCheck originalFile generatedFile expectedOutput = do
-  -- original <- io $ readUtf8Text originalFile
+generationFileCheck :: String -> Text -> Test ()
+generationFileCheck generatedFile expectedOutput = do
   generatedM <- io $ Lamdera.Relative.readFile generatedFile
 
   case generatedM of
@@ -72,19 +72,19 @@ suite = tests $
         expected
 
 
-  , scope "alltypes e2e to disk for test/scenario-alltypes" $ do
+  , scope "alltypes e2e to disk for test/scenario-snapshot" $ withProjectCopy "test/scenario-snapshot" $ \project -> do
 
-      io $ Test.Lamdera.snapshotWithParams 1 "test/scenario-alltypes" "test-local"
+      io $ Test.Lamdera.snapshotWithParams 1 project "test-local"
 
       scope "-> Types.elm" $
         generationFileCheck
-        "test/scenario-alltypes/src/Types.elm"
-        "test/scenario-alltypes/src/Evergreen/V1/Types.elm"
+        (project <> "/src/Evergreen/V1/Types.elm")
         [text|
           module Evergreen.V1.Types exposing (..)
 
           import Browser
           import Browser.Navigation
+          import Evergreen.V1.WireTypes
           import Url
 
 
@@ -96,6 +96,9 @@ suite = tests $
 
           type alias BackendModel =
               { message : String
+              , allTypes : Evergreen.V1.WireTypes.AllTypes
+              , another : Evergreen.V1.WireTypes.AnotherParamRecord String
+              , external : Evergreen.V1.WireTypes.ExternalRecord Int
               }
 
 
@@ -120,8 +123,7 @@ suite = tests $
 
       scope "-> WireTypes.elm" $
         generationFileCheck
-        "test/scenario-alltypes/src/WireTypes.elm"
-        "test/scenario-alltypes/src/Evergreen/V1/WireTypes.elm"
+        (project <> "/src/Evergreen/V1/WireTypes.elm")
         [text|
           module Evergreen.V1.WireTypes exposing (..)
 

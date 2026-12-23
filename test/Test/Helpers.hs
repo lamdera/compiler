@@ -15,6 +15,7 @@ import qualified Test.Main
 import qualified Ext.Common
 import qualified Lamdera.Relative
 import qualified System.Directory as Dir
+import qualified System.IO.Temp as Temp
 
 
 
@@ -26,6 +27,20 @@ requireBinaryOnPath name test = do
     Nothing -> do
       EasyTest.noteScoped $ "SKIPPED (" ++ name ++ " not on PATH)"
       EasyTest.pending test
+
+
+{-| Runs a test on a copy of a project of ours, for what writes to the project. -}
+withProjectCopy :: FilePath -> (FilePath -> EasyTest.Test a) -> EasyTest.Test a
+withProjectCopy fixture test = do
+  source <- EasyTest.io $ Lamdera.Relative.requireDir fixture
+  tmp <- EasyTest.io Temp.getCanonicalTemporaryDirectory
+  EasyTest.using
+    (do dir <- Temp.createTempDirectory tmp "lamdera-test"
+        _ <- Ext.Common.bash $ "cp -R " <> source <> " " <> dir </> "project" <> " && rm -rf " <> dir </> "project" </> "elm-stuff"
+        pure dir
+    )
+    Dir.removeDirectoryRecursive
+    (\dir -> test (dir </> "project"))
 
 
 aggressiveCacheClear :: FilePath -> IO ()

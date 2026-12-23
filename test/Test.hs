@@ -172,14 +172,14 @@ allTests =
   tests
     [ tests []
     , scope "Test.Lamdera -> " $ Test.Lamdera.suite
-    -- , scope "Test.Snapshot -> " $ Test.Snapshot.suite
+    , scope "Test.Snapshot -> " $ Test.Snapshot.suite
     , scope "Test.Wire -> " $ Test.Wire.suite
     , scope "Test.WireGolden -> " $ Test.WireGolden.suite
     , scope "Test.WireSchema -> " $ Test.WireSchema.suite
     , scope "Test.CLI -> " $ Test.CLI.suite
     , scope "Test.LiveServe -> " $ Test.LiveServe.suite
     , scope "Test.MultiVersion -> " $ Test.MultiVersion.suite
-    -- Disable temporarily as the cache busting is crazy aggressive meaning 100mb redownload each run :|
+    , scope "Test.Caching -> " $ Test.Caching.suite
     , scope "Test.Ext.ElmPages.Check -> " $ Test.Ext.ElmPages.Check.suite
     , scope "Test.Ext.Filewatch -> " $ Test.Ext.Filewatch.suite
     , scope "Test.TypeHashes -> " $ Test.TypeHashes.suite
@@ -187,7 +187,7 @@ allTests =
     , scope "Test.PackageProblem -> " $ Test.PackageProblem.suite
     , scope "Test.PackageCache -> " $ Test.PackageCache.suite
     , scope "Test.ReplWorker -> " $ Test.ReplWorker.suite
-    -- , scope "Lamdera.Evergreen.TestMigrationHarness -> " $ Test.Lamdera.Evergreen.TestMigrationHarness.suite
+    , scope "Lamdera.Evergreen.TestMigrationHarness -> " $ Test.Lamdera.Evergreen.TestMigrationHarness.suite
     , scope "Lamdera.Evergreen.TestMigrationGenerator -> " $ Test.Lamdera.Evergreen.TestMigrationGenerator.suite
     , scope "Test.WebGL -> " $ Test.WebGL.suite
     , scope "Test.JsOutput -> " $ Test.JsOutput.suite
