@@ -29,7 +29,7 @@ import qualified Ext.Common
 
 suite :: Test ()
 suite = tests
-  [ pending $ scope "make Elm app containing extension directive in shader" $ do
+  [ scope "make Elm app containing extension directive in shader" $ do
         project <- io $ Lamdera.Relative.requireDir "test/scenario-webgl-extensions"
 
         _ <- io $ rmdir (project </> "elm-stuff")
@@ -38,19 +38,18 @@ suite = tests
 
         expectTextContains actual "Success! Compiled 1 module."
 
-
-  -- @TODO currently the type restriction checks only happen in lamdera check
-  -- We should probably move them to lamdera make now that we have the isLamdera detection
-  -- but that's a fair bit of work – so revisit these tests when that's done
-
-  , pending $ scope "compile Elm app with WebGL.Texture in FrontendModel" $ do
+  , scope "compile Elm app with WebGL.Texture in FrontendModel" $ do
         project <- io $ Lamdera.Relative.requireDir "test/scenario-webgl-texture"
 
         _ <- io $ rmdir (project </> "elm-stuff")
 
         actual <- catchOutput $ Lamdera.Compile.makeDev project [ "src/Frontend.elm", "src/Types.elm" ]
 
-        expectTextContains actual "Success! Compiled 3 modules."
+        expectTextContains actual "Success! Compiled 2 modules."
+
+  -- @TODO currently the type restriction checks only happen in lamdera check
+  -- We should probably move them to lamdera make now that we have the isLamdera detection
+  -- but that's a fair bit of work – so revisit these tests when that's done
 
   , pending $ scope "compilation should fail with WebGL.Texture in backend contexts" $ do
         project <- io $ Lamdera.Relative.requireDir "test/scenario-webgl-texture"
