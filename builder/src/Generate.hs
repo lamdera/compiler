@@ -10,7 +10,7 @@ module Generate
 
 import Prelude hiding (cycle, print)
 import Control.Concurrent (readMVar)
-import Control.Monad (liftM2)
+import Control.Monad (liftM2, void, when)
 import qualified Data.ByteString.Builder as B
 import qualified Data.Map as Map
 import qualified Data.Map.Utils as Map
@@ -85,27 +85,30 @@ dev stuff details (Build.Artifacts pkg _ roots modules) =
       graph <- Task.io $ Lamdera.AppConfig.injectConfig graph_
       let mains = gatherMains pkg objects roots
       checkForLamderaCodecs graph mains -- @LAMDERA
-      Task.io $ Lamdera.WireSchema.writeForGraph pkg graph -- @LAMDERA elm-stuff/lamdera/.lamdera-wire-schema.json
       esmEnabled <- Task.io $ Lamdera.useEsm
       -- @LAMDERA with a `lamdera live` session (either backing) reuse the JS of definitions that did not change
       memory <- Task.io $ MemoryCache.forStuff stuff
+      let js = JS.generate mode graph mains
+                 & Lamdera.alternativeImplementationWhen esmEnabled
+                     (JS.generateEsm mode graph mains)
+      -- @LAMDERA without one, another core starts on the JS now
+      Task.io $ when (Maybe.isNothing memory) $ void $ evaluate js
+      Task.io $ Lamdera.WireSchema.writeForGraph pkg graph -- @LAMDERA elm-stuff/lamdera/.lamdera-wire-schema.json
       case memory of
         Just store | not esmEnabled ->
           Task.io $
           do  kept <- MemoryCache.getJsCache store
-              let (js, cache) = JS.generateCached (maybe JS.emptyJsCache id (fromDynamic =<< kept)) mode graph mains
+              let (jsCached, cache) = JS.generateCached (maybe JS.emptyJsCache id (fromDynamic =<< kept)) mode graph mains
               -- walk the graph now, so the kept cache does not hold on to the whole traversal state
               _ <- evaluate cache
               MemoryCache.setJsCache store (toDyn cache)
               -- (evaluated first, or the Dynamic would hold on to the whole cache)
               listing <- evaluate (JS.jsCacheListing cache)
               _ <- MemoryCache.recordJsBuild store (toDyn listing) -- for Lamdera.HotPatch
-              return js
+              return jsCached
 
         _ ->
-          return $ JS.generate mode graph mains
-            & Lamdera.alternativeImplementationWhen esmEnabled
-                (JS.generateEsm mode graph mains)
+          return js
 
 
 prod :: R.Stuff -> Details.Details -> Build.Artifacts -> Task B.Builder
@@ -120,11 +123,13 @@ prod stuff details (Build.Artifacts pkg _ roots modules) =
                        (Mode.Prod (Mode.legibleFieldNames graph))
       let mains = gatherMains pkg objects roots
       checkForLamderaCodecs graph mains -- @LAMDERA
-      Task.io $ Lamdera.WireSchema.writeForGraph pkg graph -- @LAMDERA elm-stuff/lamdera/.lamdera-wire-schema.json
       esmEnabled <- Task.io $ Lamdera.useEsm
-      return $ JS.generate mode graph mains
-        & Lamdera.alternativeImplementationWhen esmEnabled
-            (JS.generateEsm mode graph mains)
+      js <- Task.io $ evaluate $ -- @LAMDERA (another core starts on it now)
+        JS.generate mode graph mains
+          & Lamdera.alternativeImplementationWhen esmEnabled
+              (JS.generateEsm mode graph mains)
+      Task.io $ Lamdera.WireSchema.writeForGraph pkg graph -- @LAMDERA elm-stuff/lamdera/.lamdera-wire-schema.json
+      return js
 
 
 repl :: R.Stuff -> Details.Details -> Bool -> Build.ReplArtifacts -> N.Name -> Task B.Builder
