@@ -21,6 +21,3 @@ download fails. It is safe to delete.
 Also:
 
 - `~/elm-home-elmx-test` and `~/lamdera/overrides/packages` must exist (`mkdir -p`).
-- `Test.WireSchema` needs `runtime/js/wireSchema.js` from the platform repo, which is private.
-  It looks in `~/dev/projects/lamdera/runtime/js/wireSchema.js`, or where
-  `LAMDERA_WIRE_SCHEMA_JS` says. Without access to that repo, its three decoding cases fail.
