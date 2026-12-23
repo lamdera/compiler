@@ -3,20 +3,16 @@
 module Test.WireSchema where
 
 {-| The wire schema (Lamdera.WireSchema): compiles test/scenario-wire-schema in dev and
---optimize modes, each with the direct codecs and the Elm codecs (LAMDERA_WIRE3_DIRECT=0),
-and runs check.js, which encodes sample values with the generated codecs and decodes them
-with the schema the build wrote and the reference decoder, runtime/js/wireSchema.js in the
-platform repo. That decoder is looked for at $LAMDERA_WIRE_SCHEMA_JS, else in
-~/dev/projects/lamdera/runtime/js/wireSchema.js.
+--optimize modes with the direct codecs, and with the Elm codecs (LAMDERA_WIRE3_DIRECT=0),
+and compares the schema each build writes with the scenario's expected.json.
 
-The platform repo is private, so other checkouts of this public repo don't have the
-decoder. These cases fail there, and say so, rather than be left out unnoticed.
+expected.json has VERSION for the compiler's version. After a deliberate change to the
+format or the codecs, it is what the build wrote. A change to the format that decoders can't
+read also needs a new `version` (see Lamdera.WireSchema).
 -}
 
 import qualified Data.Map as Map
-import qualified System.Directory as Dir
-import qualified System.Environment as Env
-import qualified System.Exit as Exit
+import qualified Data.Text as T
 import System.FilePath ((</>))
 
 import Lamdera
@@ -29,6 +25,7 @@ import qualified Make
 import qualified Elm.Package as Pkg
 import qualified Ext.Common
 import qualified Lamdera.Relative
+import qualified Lamdera.Version
 import qualified Lamdera.WireSchema
 
 
@@ -37,69 +34,42 @@ suite =
   tests
     [ scope "not a Lamdera app: no schema" $
         expectEqual Nothing (Lamdera.WireSchema.fromNodes Pkg.dummyName Map.empty)
-    , scope "schema decodes the codecs' bytes, dev" $ requireBinaryOnPath "node" $ runScenario False Nothing
-    , scope "schema decodes the codecs' bytes, --optimize" $ requireBinaryOnPath "node" $ runScenario True Nothing
-    , scope "schema decodes the codecs' bytes, Elm codecs" $ requireBinaryOnPath "node" $ runScenario False (Just "0")
+    , scope "the schema a build writes, dev" $ runScenario False Nothing
+    , scope "the schema a build writes, --optimize" $ runScenario True Nothing
+    , scope "the schema a build writes, Elm codecs" $ runScenario False (Just "0")
     ]
-
-
-data Decoder
-  = Found FilePath
-  | NotSet FilePath -- LAMDERA_WIRE_SCHEMA_JS unset, and nothing at the default path
-  | Missing FilePath -- LAMDERA_WIRE_SCHEMA_JS names a file that isn't there
-
-
-decoderPath :: IO Decoder
-decoderPath = do
-  envM <- Env.lookupEnv "LAMDERA_WIRE_SCHEMA_JS"
-  home <- Dir.getHomeDirectory
-  let path = maybe (home </> "dev/projects/lamdera/runtime/js/wireSchema.js") id envM
-  exists <- Dir.doesFileExist path
-  pure $
-    if exists then Found path
-    else maybe (NotSet path) (const (Missing path)) envM
 
 
 runScenario :: Bool -> Maybe String -> Test ()
 runScenario optimize direct = do
   project <- io $ Lamdera.Relative.requireDir "test/scenario-wire-schema"
-  decoderM <- io decoderPath
-  case decoderM of
-    NotSet path ->
-      crash $ "no runtime/js/wireSchema.js at " ++ path ++ ", and this test needs it: set LAMDERA_WIRE_SCHEMA_JS to its path. See test/README.md."
+  let elmStuff = project </> "elm-stuff"
 
-    Missing path ->
-      crash $ "LAMDERA_WIRE_SCHEMA_JS is " ++ path ++ ", which doesn't exist"
+  _ <- ioSilenced $ do
+    rmdir elmStuff
+    seedElmHome project (project </> "elm-home")
+    withEnvVars ([ ("ELM_HOME", project </> "elm-home") ] ++ maybe [] (\d -> [("LAMDERA_WIRE3_DIRECT", d)]) direct) $
+      Ext.Common.withProjectRoot project $
+        Make.run ["src/Main.elm"] $
+          Make.Flags
+            { _debug = False
+            , _optimize = optimize
+            , _output = Just (Make.JS "elm-stuff/app.js")
+            , _report = Nothing
+            , _docs = Nothing
+            , _noWire = False
+            , _optimizeLegible = False
+            , _esm = False
+            }
 
-    Found decoder -> do
-      let
-        elmStuff = project </> "elm-stuff"
-        output = elmStuff </> "app.js"
-        schema = Lamdera.WireSchema.schemaPath project
+  writtenM <- io $ readUtf8Text (Lamdera.WireSchema.schemaPath project)
+  expectedM <- io $ readUtf8Text (project </> "expected.json")
+  io $ rmdir elmStuff
+  case (writtenM, expectedM) of
+    (Just written, Just expected) ->
+      expectEqualTextTrimmed
+        (T.replace "VERSION" (T.pack Lamdera.Version.short) expected)
+        written
 
-      _ <- ioSilenced $ do
-        rmdir elmStuff
-        seedElmHome project (project </> "elm-home")
-        withEnvVars ([ ("ELM_HOME", project </> "elm-home") ] ++ maybe [] (\d -> [("LAMDERA_WIRE3_DIRECT", d)]) direct) $
-          Ext.Common.withProjectRoot project $
-            Make.run ["src/Main.elm"] $
-              Make.Flags
-                { _debug = False
-                , _optimize = optimize
-                , _output = Just (Make.JS "elm-stuff/app.js")
-                , _report = Nothing
-                , _docs = Nothing
-                , _noWire = False
-                , _optimizeLegible = False
-                , _esm = False
-                }
-
-      written <- io $ Dir.doesFileExist schema
-      if not written
-        then crash ("no schema written to " ++ schema)
-        else do
-          (exit, out, err) <- io $ Ext.Common.cq_ "node" [project </> "check.js", output, schema, decoder] ""
-          io $ rmdir elmStuff
-          if exit == Exit.ExitSuccess
-            then ok
-            else crash ("check.js failed:\n" ++ take 4000 (out <> err))
+    (Nothing, _) -> crash "the build wrote no schema"
+    (_, Nothing) -> crash "no expected.json"
