@@ -39,6 +39,7 @@ jobs:
 
       - name: Set up test environment
         run: |
+          # What the tests need: test/README.md
           # The migration generator tests format their output with elm-format
           npm install -g elm-format@0.8.7
           mkdir -p ~/elm-home-elmx-test

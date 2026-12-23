@@ -9,9 +9,8 @@ with the schema the build wrote and the reference decoder, runtime/js/wireSchema
 platform repo. That decoder is looked for at $LAMDERA_WIRE_SCHEMA_JS, else in
 ~/dev/projects/lamdera/runtime/js/wireSchema.js.
 
-The platform repo is private, so CI and other checkouts of this public repo don't have
-the decoder: without LAMDERA_WIRE_SCHEMA_JS and without the default file, these cases are
-skipped (reported as pending). With LAMDERA_WIRE_SCHEMA_JS set, a missing file fails.
+The platform repo is private, so other checkouts of this public repo don't have the
+decoder. These cases fail there, and say so, rather than be left out unnoticed.
 -}
 
 import qualified Data.Map as Map
@@ -65,9 +64,8 @@ runScenario optimize direct = do
   project <- io $ Lamdera.Relative.requireDir "test/scenario-wire-schema"
   decoderM <- io decoderPath
   case decoderM of
-    NotSet path -> do
-      noteScoped $ "SKIPPED (no runtime/js/wireSchema.js at " ++ path ++ "; set LAMDERA_WIRE_SCHEMA_JS to its path)"
-      pending (pure ())
+    NotSet path ->
+      crash $ "no runtime/js/wireSchema.js at " ++ path ++ ", and this test needs it: set LAMDERA_WIRE_SCHEMA_JS to its path. See test/README.md."
 
     Missing path ->
       crash $ "LAMDERA_WIRE_SCHEMA_JS is " ++ path ++ ", which doesn't exist"
