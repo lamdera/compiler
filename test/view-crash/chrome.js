@@ -1,5 +1,7 @@
 // The same checks as harness.js, in a real Chrome instead of on a fake DOM. By hand, not part
-// of the test suite. Needs Node 22 and Chrome (CHROME=<path> for one that isn't found).
+// of the test suite. Needs Node 22 and Playwright's headless Chromium, from
+// `npx playwright install chromium-headless-shell` (or CHROME=<path>). Not the Mac's installed
+// Google Chrome: macOS leaves a copy of the app, gigabytes each, behind every time it's launched.
 //
 //   node chrome.js <compiled.js> <dev|prod>
 
@@ -11,8 +13,17 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const [, , jsFile, mode] = process.argv;
 
-const chrome = [process.env.CHROME, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium']
+// The newest one Playwright has installed. userInfo, as $HOME may be a temporary one.
+const playwrightChromes = () => {
+  const cache = path.join(os.userInfo().homedir, 'Library/Caches/ms-playwright');
+  const builds = fs.existsSync(cache) ? fs.readdirSync(cache).filter((name) => /^chromium_headless_shell-\d+$/.test(name)) : [];
+  return builds
+    .sort((a, b) => b.split('-')[1] - a.split('-')[1])
+    .map((name) => path.join(cache, name, `chrome-headless-shell-mac-${process.arch}`, 'chrome-headless-shell'));
+};
+const chrome = [process.env.CHROME, ...playwrightChromes(), '/usr/bin/google-chrome', '/usr/bin/chromium']
   .find((bin) => bin && fs.existsSync(bin));
+if (!chrome) { throw new Error('no headless Chromium found: npx playwright install chromium-headless-shell, or set CHROME'); }
 
 const page = (handler) => `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body></body><script>
 window.uncaughtErrors = [];
