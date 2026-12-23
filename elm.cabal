@@ -468,6 +468,7 @@ Executable lamdera
         Test.PackageCache
         Test.ReplWorker
         Test.Check
+        Test.ElmHome
         Test.Helpers
         Test.Lamdera
         Test.Snapshot

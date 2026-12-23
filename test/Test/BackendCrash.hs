@@ -13,6 +13,7 @@ import qualified System.Exit as Exit
 
 import Lamdera
 import EasyTest
+import Test.ElmHome (seedElmHome)
 import Test.Helpers
 
 import Make (Flags(..))
@@ -53,6 +54,7 @@ runHarness fixture elmHome main_ variant optimize = do
 
   _ <- ioSilenced $ do
     rmdir elmStuff
+    seedElmHome project elmHome
     Test.Helpers.withElmHome elmHome $
       Ext.Common.withProjectRoot project $
         Make.run ["../src/" ++ main_ ++ ".elm"] $

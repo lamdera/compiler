@@ -14,6 +14,10 @@ On PATH:
 
 elm-pages needs no install of its own: its test clones and installs the version it is about.
 
+Tests that build with an ELM_HOME of their own copy the package sources from
+`~/.cache/lamdera-tests` (`test/Test/ElmHome.hs`), which fills itself, trying again when a
+download fails. It is safe to delete.
+
 Also:
 
 - `~/elm-home-elmx-test` and `~/lamdera/overrides/packages` must exist (`mkdir -p`).

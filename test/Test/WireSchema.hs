@@ -21,6 +21,7 @@ import System.FilePath ((</>))
 
 import Lamdera
 import EasyTest
+import Test.ElmHome (seedElmHome)
 import Test.Helpers
 
 import Make (Flags(..))
@@ -78,6 +79,7 @@ runScenario optimize direct = do
 
       _ <- ioSilenced $ do
         rmdir elmStuff
+        seedElmHome project (project </> "elm-home")
         withEnvVars ([ ("ELM_HOME", project </> "elm-home") ] ++ maybe [] (\d -> [("LAMDERA_WIRE3_DIRECT", d)]) direct) $
           Ext.Common.withProjectRoot project $
             Make.run ["src/Main.elm"] $

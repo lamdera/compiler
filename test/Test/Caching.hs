@@ -8,6 +8,7 @@ import System.FilePath ((</>), takeFileName)
 
 import EasyTest
 
+import Test.ElmHome (seedElmHome)
 import Test.Helpers
 import Lamdera hiding ((&))
 
@@ -30,7 +31,7 @@ suite = tests
           byElm = "compiled by Elm"
           make = withElmHome elmHome $ captureProcessOutput $ Lamdera.Compile.makeDev project ["src/Main.elm"]
 
-        first <- io make
+        first <- io $ seedElmHome project elmHome >> make
         scope "with no artifacts" $ expectTextContains first "Success!"
 
         -- As if Elm had built these packages, and Lamdera never had
