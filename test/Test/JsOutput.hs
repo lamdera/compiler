@@ -5,6 +5,7 @@ module Test.JsOutput where
 
 import Lamdera
 import EasyTest
+import Test.ElmHome (seedElmHome)
 import Test.Helpers
 
 import qualified Init
@@ -36,6 +37,7 @@ suite =
         rmdir elmHome
         rmdir elmStuff
 
+        seedElmHome project elmHome
         Test.Helpers.withElmHome elmHome $
           Ext.Common.withProjectRoot project $
             Make.run ["src/Main.elm"] $
@@ -75,6 +77,7 @@ suite =
         rmdir elmHome
         rmdir elmStuff
 
+        seedElmHome project elmHome
         Test.Helpers.withElmHome elmHome $
           Ext.Common.withProjectRoot project $
             Make.run ["src/Main.elm"] $
@@ -125,6 +128,7 @@ suite =
         rmdir elmHome
         rmdir elmStuff
 
+        seedElmHome project elmHome
         Test.Helpers.withElmHome elmHome $
           Ext.Common.withProjectRoot project $
             Make.run ["src/Main.elm"] $
@@ -177,6 +181,7 @@ suite =
         rmdir elmHome
         rmdir elmStuff
 
+        seedElmHome project elmHome
         Test.Helpers.withElmHome elmHome $
           Ext.Common.withProjectRoot project $
             Make.run ["src/Main.elm"] $
@@ -218,7 +223,7 @@ suite =
         elmHome = project ++ "/elm-home"
         elmStuff = project ++ "/elm-stuff"
 
-      io $ rmdir elmHome >> rmdir elmStuff
+      io $ rmdir elmHome >> rmdir elmStuff >> seedElmHome project elmHome
       actual <- catchOutput $
         Test.Helpers.withElmHome elmHome $
           Ext.Common.withProjectRoot project $
@@ -347,6 +352,7 @@ the package replacements) are built by this compiler.
 -}
 elmHomeMake :: FilePath -> [String] -> IO ()
 elmHomeMake dir flags = do
+  seedElmHome dir (dir </> "elm-home")
   environment <- Env.getEnvironment
   let child = (Process.proc "lamdera" (["make", "src/Main.elm"] ++ flags))
         { Process.cwd = Just dir

@@ -3,6 +3,7 @@
 
 module Test.Helpers where
 
+import qualified Control.Exception as Exception
 import System.FilePath ((</>))
 import Data.Text as T
 import qualified Data.Text.Encoding as T
@@ -89,13 +90,14 @@ withProdMode io =
   withEnvVars [ ("LDEBUG", "1"), ("LAMDERA_APP_NAME", "test-local") ] io
 
 
+{-| Puts the variables back when the action throws too: a build that fails exits, and with
+its ELM_HOME left set every later test would build with that one.
+-}
 withEnvVars :: [(String, String)] -> IO a -> IO a
 withEnvVars vars io = do
   originalVars <- traverse (\(k, _) -> (k,) <$> lookupEnv k) vars
   traverse (uncurry setEnv) vars
-  res <- io
-  traverse (uncurry forceEnv) originalVars
-  pure res
+  io `Exception.finally` traverse (uncurry forceEnv) originalVars
 
 
 cp :: String -> String -> IO ()
