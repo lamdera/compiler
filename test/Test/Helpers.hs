@@ -19,14 +19,16 @@ import qualified System.IO.Temp as Temp
 
 
 
+{-| A test that needs a program. Without it the test fails: one that is left out looks like
+one that passed.
+-}
 requireBinaryOnPath :: String -> EasyTest.Test a -> EasyTest.Test a
 requireBinaryOnPath name test = do
   found <- EasyTest.io $ Dir.findExecutable name
   case found of
     Just _ -> test
-    Nothing -> do
-      EasyTest.noteScoped $ "SKIPPED (" ++ name ++ " not on PATH)"
-      EasyTest.pending test
+    Nothing ->
+      EasyTest.crash $ name ++ " is not on PATH, and this test needs it. See test/README.md for what the tests need."
 
 
 {-| Runs a test on a copy of a project of ours, for what writes to the project. -}

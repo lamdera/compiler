@@ -19,7 +19,8 @@ all = EasyTest.run suite
 
 suite :: Test ()
 suite = tests $
-  [ scope "isWireCompatible" $ requireBinaryOnPath "elm-pages" $ do
+  [ scope "isWireCompatible" $ requireBinaryOnPath "npm" $ requireBinaryOnPath "lamdera" $ do
+      -- The elm-pages it runs is the one it installs here, at the commit below
       p <- io $ Lamdera.Relative.requireDir "test/scenario-elm-pages-incompatible-wire"
       actual <- io $ do
 
@@ -29,7 +30,7 @@ suite = tests $
           elmPagesExists <- Dir.doesDirectoryExist "elm-pages"
           if not elmPagesExists
             then do
-              bash $ "git clone git@github.com:dillonkearns/elm-pages.git elm-pages"
+              bash $ "git clone https://github.com/dillonkearns/elm-pages.git elm-pages"
               bash $ "cd elm-pages && git checkout f4c50f9310348d4943cff2960892b65dc8081900"
             else pure ""
           bash $ "npm i --legacy-peer-deps"
