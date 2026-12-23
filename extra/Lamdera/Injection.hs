@@ -450,10 +450,8 @@ injections outputType mode =
       }
 
       // The session and client a msg came with (LBR.msgIds, runtimes from 20261219 have
-      // it): logged beside the msg, so a replay can hand updateFromFrontend the session it
-      // really had. Without them every replayed ToBackend ran with no session, and an app
-      // that looks its user up by session dropped the logged-in users' writes. null where
-      // this LBR predates msgIds; "" (a msg with none) is null too.
+      // it): logged beside the msg. null where this LBR predates msgIds; "" (a msg with
+      // none) is null too.
       function msgIdsOf(msg) {
         if (typeof $$author$$project$$LBR$$msgIds !== 'function') { return null; }
         try { return $$author$$project$$LBR$$msgIds(msg); } catch (e) { return null; }

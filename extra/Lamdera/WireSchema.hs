@@ -89,7 +89,7 @@ and compound values are objects with a "$" kind:
   { "$": "Var", "name": "a" }                 the def's type parameter `a`
   { "$": "Ref", "type": "<key>", "args": [<wire>, ...] }  another type, with its params
 
-The reference decoder is runtime/js/wireSchema.js in the platform repo.
+The reference decoder is the platform's decoder.
 -}
 
 import qualified Data.ByteString.Builder as B
