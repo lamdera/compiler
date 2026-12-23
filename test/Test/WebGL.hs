@@ -19,7 +19,7 @@ import qualified Lamdera.Relative
 import Test.Helpers
 import Test.Check
 
--- import qualified Lamdera.CLI.Check
+import qualified Lamdera.CLI.Check
 -- import qualified Lamdera.CLI.Reset
 -- import qualified Lamdera.CLI.Live
 -- import qualified Lamdera.ReverseProxy
@@ -51,13 +51,18 @@ suite = tests
   -- We should probably move them to lamdera make now that we have the isLamdera detection
   -- but that's a fair bit of work – so revisit these tests when that's done
 
-  , pending $ scope "compilation should fail with WebGL.Texture in backend contexts" $ do
+  , scope "lamdera check refuses WebGL.Texture in backend types" $ do
         project <- io $ Lamdera.Relative.requireDir "test/scenario-webgl-texture"
 
         _ <- io $ rmdir (project </> "elm-stuff")
 
-        actual <- catchOutput $ Lamdera.Compile.makeDev project [ "src/Backend.elm" ]
+        actual <- catchOutput $ Ext.Common.withProjectRoot project $ do
+          _ <- Lamdera.CLI.Check.getLocalInfo
+          pure ()
 
-        -- Should fail with kernel error for browser-only types
-        expectTextContains actual "can only be used in the frontend"
+        expectTextContains actual "BackendModel:"
+        expectTextContains actual "must not contain the Frontend-only type `Texture` from elm-explorations/webgl:WebGL.Texture"
+        -- Only the backend type is at fault: the same texture is fine in the frontend's
+        expect $ not $ textContains "FrontendModel:" actual
+        expect $ not $ textContains "FrontendMsg:" actual
   ]

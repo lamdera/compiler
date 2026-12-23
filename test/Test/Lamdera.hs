@@ -10,6 +10,7 @@ import Lamdera
 import EasyTest
 
 import qualified Init
+import qualified Lamdera.CLI.Check
 import qualified Lamdera.CLI.Login
 import qualified Lamdera.AppConfig
 import qualified Lamdera.Update
@@ -56,14 +57,15 @@ suite = tests
       in
       using setup cleanup test
 
-  , pending $ scope "warning about external packages" $ do
-      actual <- catchOutput $ Test.Check.checkWithParamsNoDebug 1 "~/lamdera/test/v1" "always-v0"
+  , scope "warning about external packages" $ do
+      project <- io $ Lamdera.Relative.requireDir "test/scenario-always-v0"
+
+      actual <- catchOutput $ Ext.Common.withProjectRoot project $ do
+        (_, externalTypeWarnings) <- Lamdera.CLI.Check.getLocalInfo
+        Lamdera.CLI.Check.showExternalTypeWarnings externalTypeWarnings
 
       expectTextContains actual
-        "It appears you're all set to deploy the first version of 'test-local'!"
-
-      expectTextContains actual
-        "WARNING: Evergreen does not cover type changes outside your project yet\\ESC[0m\\n\\nYou are referencing the following in your core types:\\n\\n- Browser.Navigation.Key (elm/browser)\\n- Http.Error (elm/http)\\n- Time.Posix (elm/time)\\n\\n\\ESC[91mPackage upgrades that change these types won't get covered by Evergreen\\nmigrations currently!\\ESC[0m\\n\\nSee <https://dashboard.lamdera.app/docs/evergreen> for more info."
+        "WARNING: Evergreen does not cover type changes outside your project yet\\n\\nYou are referencing the following in your core types:\\n\\n- Browser.Navigation.Key (elm/browser)\\n- Browser.UrlRequest (elm/browser)\\n- Url.Protocol (elm/url)\\n\\nPackage upgrades that change these types won't get covered by Evergreen\\nmigrations currently!\\n\\nSee <https://dashboard.lamdera.app/docs/evergreen> for more info."
 
   ]
 
