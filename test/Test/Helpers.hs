@@ -28,17 +28,6 @@ requireBinaryOnPath name test = do
       EasyTest.pending test
 
 
-requireDashboard :: EasyTest.Test a -> EasyTest.Test a
-requireDashboard test = do
-  tokenM <- EasyTest.io $ lookupEnv "TOKEN"
-  runtimeM <- EasyTest.io $ Lamdera.Relative.findDir "~/lamdera/runtime/src"
-  case (tokenM, runtimeM) of
-    (Just _, Just _) -> test
-    _ -> do
-      EasyTest.noteScoped "SKIPPED (TOKEN env var or ~/lamdera/runtime not available)"
-      EasyTest.pending test
-
-
 aggressiveCacheClear :: FilePath -> IO ()
 aggressiveCacheClear project = do
   rmdir $ project </> "elm-stuff"

@@ -4,7 +4,9 @@
 
 module Test.Check where
 
-import System.FilePath ((</>))
+import System.FilePath ((</>), takeExtension)
+import System.IO (hGetLine)
+import qualified System.Process as Process
 import qualified System.Directory as Dir
 import qualified System.IO.Temp as Temp
 import qualified Control.Exception
@@ -12,6 +14,7 @@ import System.Exit (ExitCode(..))
 import qualified Data.Text as T
 import qualified Data.Map as Map
 import qualified Data.Set as Set
+import qualified Test.Main
 
 import EasyTest
 import NeatInterpolation
@@ -34,57 +37,60 @@ all = EasyTest.run suite
 
 suite :: Test ()
 suite = tests $
-  [ scope "Lamdera.Nitpick.DebugLog - lamdera check" $ requireDashboard $ do
+  [ scope "Lamdera.Nitpick.DebugLog - lamdera check" $
+      withProductionCheck "test/project-scenarios/blank-injectable" $ \project check -> do
 
-      project <- io $ Lamdera.Relative.requireDir "test/project-scenarios/blank-injectable"
+        io $ replaceInFile "{- viewFunctionBodyPlaceholder -}" "_ = Debug.log \"hello\" \"world\"" (project </> "src" </> "Frontend.elm")
 
-      io $ Ext.Common.bash $ "cd " <> project <> " && git init"
-      io $ Ext.Common.bash $ "cd " <> project <> " && git remote add lamdera git@apps.lamdera.com:always-v0.git"
+        (actual, _) <- check
 
-      -- let path = (project </> "src" </> "Frontend.elm")
-
-      withFileModifications (project </> "src" </> "Frontend.elm")
-        [ ("{- viewFunctionBodyPlaceholder -}",   "_ = Debug.log \"hello\" \"world\"")
-        , ("{- updateFunctionBodyPlaceholder -}", "_ = Debug.log \"hello\" \"world\"")
-        ] $ do
-
-        scope "lamdera check should succeed, ignoring the Debug.log usages" $ do
-          actual <- catchOutput $ checkWithParamsProduction project "always-v0"
+        scope "lamdera check should succeed, ignoring the Debug.log usages" $
           expectTextContains actual
             "It appears you're all set to deploy the first version of 'always-v0'!"
 
         scope "lamdera make --optimized should continue to fail" $ do
-          actual <- catchOutput $ Lamdera.Compile.makeOptimizedWithCleanup (pure ()) project "src/Frontend.elm"
-          expectTextContains actual
+          make <- catchOutput $ Lamdera.Compile.makeOptimizedWithCleanup (pure ()) project "src/Frontend.elm"
+          expectTextContains make
             "There are uses of the `Debug` module in the following modules:"
 
 
-  , scope "production check -> AppConfig usages & injection" $ requireDashboard $ do
-      project <- io $ Lamdera.Relative.requireDir "test/scenario-always-v0"
-      let
-          expectContains needle file = (project </> file) & expectFileContains needle
+  , scope "production check -> AppConfig usages & injection" $
+      withProductionCheck "test/scenario-always-v0" $ \project check -> do
+        let
+            expectContains needle file = (project </> file) & expectFileContains needle
 
-      io $ Ext.Common.bash $ "cd " <> project <> " && git init"
-      io $ Ext.Common.bash $ "cd " <> project <> " && git remote add lamdera git@apps.lamdera.com:always-v0.git"
+        io $ replaceInFile "{- rpcConfigPlaceholder -}" "++ Env.rpc" (project </> "src" </> "RPC.elm")
 
-      _ <- io $ checkWithParamsProduction project "always-v0"
+        (actual, requests) <- check
 
-      "elm-stuff/lamdera/.lamdera-fe-config" & expectContains "frontendOnly"
-      "elm-stuff/lamdera/.lamdera-fe-config" & expectContains "both"
-      "elm-stuff/lamdera/.lamdera-fe-config" & expectContains "external"
+        scope "the check succeeds" $
+          expectTextContains actual
+            "It appears you're all set to deploy the first version of 'always-v0'!"
 
-      "elm-stuff/lamdera/.lamdera-be-config" & expectContains "backendOnly"
-      "elm-stuff/lamdera/.lamdera-be-config" & expectContains "both"
-      "elm-stuff/lamdera/.lamdera-be-config" & expectContains "rpc"
+        scope "it asks the app for its version, and the dashboard for the config with the token" $
+          expectTextContainsAll requests
+            [ "{\"path\":\"/_i\""
+            , "{\"path\":\"/_r/configItemsJson\",\"body\":{\"key\":\"test-token\",\"appId\":\"always-v0\"}}"
+            ]
 
-      "frontend-app.js" & expectContains "fe-only-from-dashboard"
-      "backend-app.js" & expectContains "be-only-from-dashboard"
+        "elm-stuff/lamdera/.lamdera-fe-config" & expectContains "frontendOnly"
+        "elm-stuff/lamdera/.lamdera-fe-config" & expectContains "both"
+        "elm-stuff/lamdera/.lamdera-fe-config" & expectContains "external"
 
-      "frontend-app.js" & expectContains "both-from-dashboard"
-      "backend-app.js" & expectContains "both-from-dashboard"
+        "elm-stuff/lamdera/.lamdera-be-config" & expectContains "backendOnly"
+        "elm-stuff/lamdera/.lamdera-be-config" & expectContains "both"
+        "elm-stuff/lamdera/.lamdera-be-config" & expectContains "rpc"
 
-      io $ rmdir (project </> ".git")
-      io $ cleanupCheckGen project
+        "frontend-app.js" & expectContains "fe-only-from-dashboard"
+        "backend-app.js" & expectContains "be-only-from-dashboard"
+
+        "frontend-app.js" & expectContains "both-from-dashboard"
+        "backend-app.js" & expectContains "both-from-dashboard"
+
+        scope "no backend config in the frontend" $ do
+          frontend <- io $ readUtf8Text (project </> "frontend-app.js")
+          expect $ not $ textContains "be-only-from-dashboard" (frontend & withDefault "")
+          expect $ not $ textContains "rpc-from-dashboard" (frontend & withDefault "")
 
   , scope "detects false migration claims for changed types" $ do
       project <- io $ Lamdera.Relative.requireDir "test/project-scenarios/blank-injectable"
@@ -275,12 +281,67 @@ suite = tests $
 
 
 
-withFileModifications :: FilePath -> [(Text, Text)] -> Test a -> Test a
-withFileModifications path mods action =
-    EasyTest.using
-      (mods & mapM_ (\(before, after) -> replaceInFile before after path))
-      (\_ -> mods & mapM_ (\(before, after) -> replaceInFile after before path))
-      (\_ -> action)
+{-| A copy of a project, and `lamdera check` on it as our servers run it (in production mode),
+against stand-ins for the dashboard and the app (test/check-stub/stub.js) and for the runtime
+modules (test/check-stub/src). `check` gives what it printed, and the requests it made.
+-}
+withProductionCheck :: FilePath -> (FilePath -> Test (Text, Text) -> Test ()) -> Test ()
+withProductionCheck fixture body =
+  requireBinaryOnPath "node" $ do
+    source <- io $ Lamdera.Relative.requireDir fixture
+    stubDir <- io $ Lamdera.Relative.requireDir "test/check-stub"
+    overrides <- io $ Lamdera.Relative.requireDir "~/lamdera/overrides"
+    elmHome <- io $ Lamdera.Relative.requireDir "~/elm-home-elmx-test"
+
+    let
+      setup = do
+        -- Not the system's temporary directory: on macOS its path is so long that the app's
+        -- socket would be over the 104 characters a unix socket's path can have
+        dir <- Dir.canonicalizePath =<< Temp.createTempDirectory "/tmp" "lamdera-check"
+        let project = dir </> "project"
+        Dir.createDirectoryIfMissing True (project </> "src")
+        Dir.createDirectoryIfMissing True (dir </> "lamdera-sockets")
+        Dir.copyFile (source </> "elm.json") (project </> "elm.json")
+        copyElmFiles (source </> "src") (project </> "src")
+        copyElmFiles (stubDir </> "src") (project </> "src")
+        Ext.Common.bash $ "cd " <> project <> " && git init -q && git remote add lamdera git@apps.lamdera.com:always-v0.git"
+        (_, Just out, _, stub) <-
+          Process.createProcess
+            (Process.proc "node" [stubDir </> "stub.js", dir </> "requests.jsonl", dir </> "lamdera-sockets" </> "always-v0.sock"])
+              { Process.std_out = Process.CreatePipe }
+        port <- hGetLine out
+        pure (dir, project, stub, port)
+
+      cleanup (dir, _, stub, _) = do
+        Process.terminateProcess stub
+        _ <- Process.waitForProcess stub
+        Dir.removeDirectoryRecursive dir
+
+      check dir project port = do
+        result <- io $
+          withEnvVars
+            [ ("LAMDERA_APP_NAME", "always-v0")
+            , ("LAMDERA_DASHBOARD_URL", "http://127.0.0.1:" <> port)
+            , ("TOKEN", "test-token")
+            , ("LOVR", overrides)
+            , ("ELM_HOME", elmHome)
+            , ("HOME", dir) -- where the app's socket is looked for
+            ] $
+            -- Inside withEnvVars, as it doesn't put the environment back after an exit
+            Test.Main.captureProcessResult $ Ext.Common.withProjectRoot project Lamdera.CLI.Check.run_
+        requests <- io $ readUtf8Text (dir </> "requests.jsonl")
+        pure (T.pack (show result), requests & withDefault "")
+
+    EasyTest.using setup cleanup $ \(dir, project, _, port) ->
+      body project (check dir project port)
+
+
+copyElmFiles :: FilePath -> FilePath -> IO ()
+copyElmFiles from to = do
+  files <- Dir.listDirectory from
+  files
+    & filter (\file -> takeExtension file == ".elm")
+    & mapM_ (\file -> Dir.copyFile (from </> file) (to </> file))
 
 
 expectFileContains :: Text -> FilePath -> Test ()
@@ -365,14 +426,3 @@ checkWithParamsNoDebug version projectPath appName = do
     rm (project ++ "/src/LFR.elm")
     rm (project ++ "/src/RPC.elm")
     rm (project ++ "/src/LamderaHelpers.elm")
-
-
-cleanupCheckGen project = do
-  rm (project ++ "/src/LBR.elm")
-  rm (project ++ "/src/LFR.elm")
-  -- rm (project ++ "/src/RPC.elm")
-  rm (project ++ "/src/LamderaGenerated.elm")
-  rm (project ++ "/src/LamderaHelpers.elm")
-  rm (project ++ "/src/LamderaRPC.elm")
-  rm (project ++ "/backend-app.js")
-  rm (project ++ "/frontend-app.js")
