@@ -10,7 +10,11 @@ The tunnel itself runs end to end against the real relay in the platform repo's 
 smoke test (Test/NixosLiveServe.elm there).
 -}
 
+import BroadcastChan (newBroadcastChan)
 import Control.Applicative ((<|>))
+import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Concurrent.STM (newTVarIO, readTVarIO)
+import Control.Exception (IOException, bracket, finally, try)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, newIORef, readIORef, modifyIORef)
 import qualified Data.ByteString as BS
@@ -21,8 +25,11 @@ import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Text as T
 import qualified Data.CaseInsensitive as CI
+import qualified Network.Socket as NS
+import qualified Network.Socket.ByteString as NSB
 import Snap.Core (Snap, writeBS)
 import qualified Snap.Core
+import qualified Snap.Http.Server as Server
 import qualified Snap.Test
 
 import qualified Data.Char as Char
@@ -35,6 +42,7 @@ import EasyTest
 import Lamdera.CLI.LiveServe
 import qualified Lamdera.CLI.LocalOnly as LocalOnly
 import qualified Lamdera.CLI.Live as Live
+import qualified SocketServer
 
 
 suite :: Test ()
@@ -47,6 +55,7 @@ suite =
     , scope "local or not" localOrNot
     , scope "serving a remote request" serving
     , scope "socket messages from remote clients" socketMessages
+    , scope "a client can't take the id of another" socketIds
     , scope "requests from another site" crossSite
     , scope "dev tool methods" devToolMethods
     ]
@@ -209,6 +218,71 @@ socketMessages = do
   expect (Live.allowedFromClient True True persist)
   expect (Live.allowedFromClient True False toBackend)
 
+
+
+{-| Two clients with the same Sec-WebSocket-Key, over real sockets: each has an id of its own,
+and when the second leaves the first is still there. -}
+socketIds :: Test ()
+socketIds = do
+  (first, second, left) <- io $ do
+    mClients <- SocketServer.clientsInit
+    mLeader <- SocketServer.leaderInit
+    mChan <- newBroadcastChan
+    beState <- newTVarIO "{}"
+    port <- freePort
+    let
+      config =
+        Server.setPort port $ Server.setBind "127.0.0.1" $ Server.setVerbose False $
+          Server.setAccessLog Server.ConfigNoLog $ Server.setErrorLog Server.ConfigNoLog mempty
+    server <- forkIO $ Server.httpServe config $ Live.serveWebsocket "." (mClients, mLeader, mChan, beState)
+    (`finally` killThread server) $
+      bracket (connected port (250 :: Int)) NS.close $ \one -> do
+        first <- idFrom one ""
+        second <- bracket (connected port (0 :: Int)) NS.close $ \two -> idFrom two ""
+        left <- clientsOnce ((== 1) . length) (fmap fst <$> readTVarIO mClients) (250 :: Int)
+        pure (first, second, left)
+  expect (first /= second)
+  expect (first /= key && second /= key)
+  expectEqual [T.pack (BS8.unpack first)] left
+  where
+    key = "dGhlIHNhbXBsZSBub25jZQ=="
+
+    freePort =
+      bracket (NS.socket NS.AF_INET NS.Stream NS.defaultProtocol) NS.close $ \s -> do
+        NS.bind s (NS.SockAddrInet 0 loopback)
+        fromIntegral <$> NS.socketPort s
+
+    loopback = NS.tupleToHostAddress (127, 0, 0, 1)
+
+    -- the server takes a moment to start
+    connected port tries = do
+      s <- NS.socket NS.AF_INET NS.Stream NS.defaultProtocol
+      result <- try (NS.connect s (NS.SockAddrInet (fromIntegral port) loopback)) :: IO (Either IOException ())
+      case result of
+        Left problem
+          | tries > 0 -> NS.close s >> threadDelay 20000 >> connected port (tries - 1)
+          | otherwise -> NS.close s >> ioError problem
+        Right () -> do
+          NSB.sendAll s $ BS.intercalate "\r\n"
+            [ "GET /_w HTTP/1.1", "Host: localhost", "Connection: Upgrade", "Upgrade: websocket"
+            , "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: " <> key, "", "" ]
+          pure s
+
+    -- from the setup message
+    idFrom s got = do
+      let
+        start = "{\"t\":\"s\",\"c\":\""
+        (_, found) = BS.breakSubstring start got
+        (clientId, rest) = BS8.break (== '"') (BS.drop (BS.length start) found)
+      if not (BS.null rest)
+        then pure clientId
+        else do
+          more <- NSB.recv s 4096
+          if BS.null more then ioError (userError ("the socket closed: " ++ show got)) else idFrom s (got <> more)
+
+    clientsOnce isDone get tries = do
+      now <- get
+      if isDone now || tries == 0 then pure now else threadDelay 20000 >> clientsOnce isDone get (tries - 1)
 
 
 {-| A request with a method, a Host and other headers, served by `handler`: the status,
