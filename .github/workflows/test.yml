@@ -14,6 +14,9 @@ concurrency:
 jobs:
   test:
     name: Run tests
+    # The internal mirror gets the same pushes; run only on the public repo, whose
+    # standard runners cost nothing, instead of billing macOS minutes twice.
+    if: github.repository == 'lamdera/compiler'
     # macos-latest moved to macOS 27, whose SDK GHC 9.8.4 cannot link against
     # ("tapi error: malformed file"); the release builds pin macos-15 too.
     runs-on: macos-15
