@@ -10,7 +10,7 @@ module Lamdera.Timeline
   , isAnswer
   , serve
   , header
-  , headlessChrome
+  , openCommand
   , writePage
   -- for the tests
   , nextRun
@@ -334,19 +334,18 @@ noPage :: Int -> T.Text
 noPage port =
   let url = "http://localhost:" <> T.pack (show port) in
   "No page of the app is open, so nothing runs: the backend runs in a page too. Open " <> url
-    <> " in a browser, or without a screen:\n\n    " <> headlessChrome url
+    <> " in a browser, or run:\n\n    " <> openCommand url
     <> "\n\nOne that is reloading after an edit is back in a moment. One that shows \"Initialization Error\" does not run: a value of the app threw as its code was loaded, like a Debug.todo in the init of the backend."
 
 
-{-| The command that opens a page without a screen, on this system. -}
-headlessChrome :: T.Text -> T.Text
-headlessChrome url =
+{-| What opens a page from a terminal, on this system: on Linux one that needs no screen. Not on a
+Mac, which keeps a copy of Chrome behind for every such launch (see test/view-crash/chrome.js). -}
+openCommand :: T.Text -> T.Text
+openCommand url =
   case ostype of
-    MacOS -> "\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" " <> flags <> " --user-data-dir=$(mktemp -d) " <> url <> " &"
-    Windows -> "start chrome " <> flags <> " --user-data-dir=%TEMP%\\lamdera-chrome " <> url
-    _ -> "google-chrome " <> flags <> " --user-data-dir=$(mktemp -d) " <> url <> " &"
-  where
-    flags = "--headless=new --mute-audio"
+    MacOS -> "open -g " <> url
+    Windows -> "start " <> url
+    _ -> "google-chrome --headless=new --mute-audio --user-data-dir=$(mktemp -d) " <> url <> " &"
 
 
 notOpen :: [T.Text] -> [T.Text] -> T.Text -> T.Text

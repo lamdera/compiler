@@ -364,6 +364,7 @@ Executable lamdera
         Lamdera.CLI.Domains
         Lamdera.CLI.Logs
         Lamdera.CLI.LiveServe
+        Lamdera.CLI.Timeline
         Lamdera.CLI.Events
         Lamdera.CLI.Keys
         Lamdera.CLI.Git

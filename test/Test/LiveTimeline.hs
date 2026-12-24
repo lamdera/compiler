@@ -9,6 +9,7 @@ module Test.LiveTimeline where
 - extra/timeline.js under node, with an app compiled with the harness of `lamdera live`: see
   test/timeline/harness.js
 - the endpoint of `lamdera live`, over HTTP, with pages on its socket that answer what a test says
+- what the command asks it for
 -}
 
 import BroadcastChan (newBroadcastChan)
@@ -47,7 +48,9 @@ import qualified Build
 import qualified Elm.Details as Details
 import qualified Ext.Common
 import qualified Generate
+import qualified Lamdera.CLI
 import qualified Lamdera.CLI.Live
+import qualified Lamdera.CLI.Timeline as CLI
 import qualified Lamdera.Relative
 import qualified Lamdera.Timeline as Timeline
 import qualified Reporting
@@ -55,6 +58,7 @@ import qualified Reporting.Exit as Exit
 import qualified Reporting.Task as Task
 import qualified Root as R
 import qualified SocketServer
+import qualified Terminal.Chomp as Chomp
 
 
 suite :: Test ()
@@ -64,6 +68,8 @@ suite =
     , scope "only for this computer" onlyLocal
     , scope "names of page loads" runNames
     , scope "pages" pages
+    , scope "arguments" arguments
+    , scope "requests" requests
     , scope "an app under node" $ requireBinaryOnPath "node" underNode
     ]
 
@@ -315,6 +321,51 @@ withLive go = do
 
     quietly :: IO () -> IO ()
     quietly action = either (\(_ :: SomeException) -> ()) id <$> try action
+
+
+
+-- THE COMMAND
+
+
+noFlags :: CLI.Flags
+noFlags =
+  CLI.Flags False Nothing Nothing Nothing Nothing Nothing Nothing Nothing
+
+
+arguments :: Test ()
+arguments = do
+  let
+    parse strings = either (const Nothing) Just (snd (Chomp.chomp Nothing strings Lamdera.CLI.timelineArgs Lamdera.CLI.timelineFlags))
+    is args strings = expectEqual (Just (args, noFlags)) (parse strings)
+  is CLI.List []
+  is CLI.List ["list"]
+  is (CLI.Show "a12") ["show", "a12"]
+  is (CLI.Model Nothing Nothing) ["model"]
+  is (CLI.Model (Just "a12") Nothing) ["model", "a12"]
+  is (CLI.Model Nothing (Just "be.todos[Id 1]")) ["model", "be.todos[Id 1]"]
+  is (CLI.Model (Just "a12") (Just "fe")) ["model", "a12", "fe"]
+
+  expectEqual (Just (CLI.List, noFlags { CLI._since = Just "a12", CLI._msg = Just "Todo", CLI._limit = Just 5, CLI._port = Just 8123 }))
+    (parse ["--since", "a12", "--msg=Todo", "--limit", "5", "--port", "8123"])
+
+  expectEqual Nothing (parse ["show"])
+  expectEqual Nothing (parse ["show", "12"])
+  expectEqual Nothing (parse ["model", "todos"])
+  expectEqual Nothing (parse ["model", "a12", "todos"])
+  expectEqual Nothing (parse ["--kind", "FrontendMsg"])
+  expectEqual Nothing (parse ["follow"])
+
+
+requests :: Test ()
+requests = do
+  let
+    asks args flags expected =
+      expectEqual (Aeson.decode expected :: Maybe Aeson.Value) (Just (Aeson.object [ (Key.fromText name, value) | (name, value) <- CLI.toRequest args flags ]))
+  asks CLI.List noFlags "{\"cmd\":\"list\",\"limit\":30}"
+  asks CLI.List (noFlags { CLI._since = Just "a1", CLI._kind = Just "backend", CLI._limit = Just 3, CLI._run = Just "a", CLI._not = Just "Tick,Got" })
+    "{\"cmd\":\"list\",\"since\":\"a1\",\"kind\":\"backend\",\"limit\":3,\"run\":\"a\",\"not\":\"Tick,Got\"}"
+  asks (CLI.Show "a1") noFlags "{\"cmd\":\"show\",\"id\":\"a1\"}"
+  asks (CLI.Model (Just "a1") (Just "be")) (noFlags { CLI._full = True }) "{\"cmd\":\"model\",\"id\":\"a1\",\"path\":\"be\",\"full\":true}"
 
 
 
