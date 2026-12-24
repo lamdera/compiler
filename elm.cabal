@@ -478,6 +478,7 @@ Executable lamdera
         Test.WireSchema
         Test.CLI
         Test.LiveServe
+        Test.LiveTimeline
         Test.MultiVersion
         Test.JsOutput
         Test.Upstream0194
