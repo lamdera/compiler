@@ -49,6 +49,15 @@ var leaderId = null
 var nodeType = "f"
 var freezeMode = false
 
+// What `lamdera timeline` reads, see timeline.js. Only for the developer's own pages: the
+// server names the run of a page on this computer (`n` of the setup message), and a visitor
+// of --serve, or a device through --bind, gets no name, nor the script it is in
+// (Lamdera.Timeline.writePage), and records nothing.
+var timeline = null
+// Only the server learns it, and questions have to come with it: any client can have a
+// message passed on to all the others
+const timelineKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16)).join("")
+
 // Null checking as we might be on an error page, which doesn't initiate an app
 // but we still want the livereload to function
 var app = null
@@ -83,10 +92,13 @@ const ws = window.location.href === "about:srcdoc" ? null : Sockette.default(((w
     flushOutbound()
   },
   onmessage: e => {
-    msgHandler(e)
-    if (clientId !== "" && connected === false) {
-      connected = true
-      flushOutbound()
+    try {
+      msgHandler(e)
+    } finally { // also when the app throws as it starts: `lamdera timeline` says so
+      if (clientId !== "" && connected === false) {
+        connected = true
+        flushOutbound()
+      }
     }
   },
   onreconnect: e => {}, // Called when connection is already down and a reconnect is attempted
@@ -160,6 +172,12 @@ window.setupApp = function(name, elid) {
     const frontendModelString = localStorage.getItem(femLsKey)
     initFrontendModel = frontendModelString === null ? null : base64ToBytes(frontendModelString)
 
+    if (timeline !== null) {
+      timeline.code(window.__lamdera_eval)
+      timeline.restoredFrontend = initFrontendModel !== null
+      window.__lamdera_timeline = timeline
+    }
+
     app = elm.init({
       node: document.getElementById(elid),
       flags: { c: clientId, s: sessionId, nt: nodeType, b: initBackendModel, f: initFrontendModel },
@@ -173,6 +191,7 @@ window.setupApp = function(name, elid) {
       document.getElementById(elid).innerText = 'This is a headless program, meaning there is nothing to show here.\n\nI started the program anyway though, and you can access it as `app` in the developer console.'
     }
     // window.app = app
+    if (timeline !== null) { timeline.attach(app.fns) }
     app.ports.send_ToFrontend.subscribe(function (payload) {
       if (payload.b !== null) {
         payload.b = bytesToBase64(payload.b)
@@ -229,6 +248,7 @@ window.setupApp = function(name, elid) {
       case "r":
         if (app !== null && freezeMode) {
           hotReload().then(() => {
+            tellTimeline()
             if (initBackendModel !== null) {
               app.ports.verifyBackendModelDecodableAfterHotReload.send(initBackendModel)
             }
@@ -258,7 +278,22 @@ window.setupApp = function(name, elid) {
           if (app !== null) { app.ports.setNodeTypeLeader.send(false) }
         }
 
+        if (d.n !== undefined && window.__lamdera_timeline_page && typeof window.__lamdera_eval === "function") {
+          if (timeline === null && app === null) { timeline = window.__lamdera_timeline_page(window) }
+          // After a reconnect the server is told the name this page already has
+          if (timeline !== null) {
+            timeline.named(d.n, clientId, sessionId)
+            tellTimeline()
+          }
+        }
+
         initApp()
+        break;
+
+      case "tl": // a command of `lamdera timeline`, see Lamdera.Timeline
+        if (timeline !== null && d.k === timelineKey) {
+          msgEmitter({ t: "tla", q: d.q, a: timeline.ask(d.r) })
+        }
         break;
 
       case "e": // leader has been elected
@@ -559,6 +594,11 @@ var Base64Binary = {
 
 let errorDialog = null
 
+// The build the page runs is part of it, for an answer to say when that is not the last one
+function tellTimeline() {
+  if (timeline !== null) { msgEmitter({ t: "tlrun", n: timeline.name, k: timelineKey, v: window.__lamderaJsVersion }) }
+}
+
 function hotReload() {
   return hotPatch().then(patched => patched ? null : fullHotReload())
 }
@@ -582,9 +622,11 @@ function hotPatch() {
       const latest = parseInt(text.slice(6, newline), 10)
       const code = text.slice(newline + 1)
       if (code.length > 0) {
+        if (timeline !== null) { timeline.codeReloads() }
         window.__lamdera_patch(code)
       }
       window.__lamderaJsVersion = latest
+      if (timeline !== null) { timeline.code(window.__lamdera_eval) }
       if (errorDialog) {
         errorDialog.remove()
         errorDialog = null
@@ -626,11 +668,16 @@ function fullHotReload() {
         const f = new Function(compiledElmJs)
         const newScope = {}
         f.call(newScope)
+        if (timeline !== null) { timeline.codeReloads() }
         Elm.hot.reload(newScope)
         // @LAMDERA the app now runs the new scope's definitions: patch those from now on
         if (typeof newScope.__lamdera_patch === "function") {
           window.__lamdera_patch = newScope.__lamdera_patch
           window.__lamderaJsVersion = newScope.__lamderaJsVersion
+        }
+        if (typeof newScope.__lamdera_eval === "function") {
+          window.__lamdera_eval = newScope.__lamdera_eval
+          if (timeline !== null) { timeline.code(window.__lamdera_eval) }
         }
       }
     })

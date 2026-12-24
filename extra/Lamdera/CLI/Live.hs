@@ -52,6 +52,7 @@ import BroadcastChan
 import Control.Timeout (timeout)
 import qualified Network.WebSockets.Snap as WS
 import qualified Lamdera.CLI.LocalOnly as LocalOnly
+import qualified Lamdera.Timeline as Timeline
 import SocketServer
 
 import System.Entropy (getEntropy)
@@ -323,7 +324,7 @@ reloadStylesheets (mClients, mLeader, mChan, beState) paths = do
       Aeson.object [ "t" Aeson..= ("css" :: Text), "p" Aeson..= paths ]
 
 
-serveWebsocket root (mClients, mLeader, mChan, beState) =
+serveWebsocket root timeline (mClients, mLeader, mChan, beState) =
   do  file <- getSafePath
       guard (file == "_w")
       mKey <- getHeader "sec-websocket-key" <$> getRequest
@@ -370,10 +371,13 @@ serveWebsocket root (mClients, mLeader, mChan, beState) =
 
                 SocketServer.broadcastImpl mClients $ "{\"t\":\"c\",\"s\":\"" <> sessionId <> "\",\"c\":\"" <> clientId <> "\"}"
 
+                -- Only a page on this computer is part of `lamdera timeline`, see Lamdera.Timeline
+                timelineRun <- if remote then pure "" else Timeline.joined timeline clientId sessionId
+
                 leader <- readTVarIO mLeader
                 case leader of
                   Just leaderId ->
-                    pure $ Just $ "{\"t\":\"s\",\"c\":\"" <> clientId <> "\",\"l\":\"" <> leaderId <> "\"}"
+                    pure $ Just $ "{\"t\":\"s\",\"c\":\"" <> clientId <> "\",\"l\":\"" <> leaderId <> "\"" <> timelineRun <> "}"
 
                   Nothing ->
                     -- Impossible
@@ -413,6 +417,9 @@ serveWebsocket root (mClients, mLeader, mChan, beState) =
                         sendToLeader mClients mLeader (\l -> pure text)
 
 
+                    else if Timeline.isAnswer text
+                      then Timeline.received timeline clientId text
+
                     else if T.isPrefixOf "{\"t\":\"qr\"," text
                       then do
                         -- debugT $ "RPC:↖️ " <> text
@@ -432,14 +439,16 @@ serveWebsocket root (mClients, mLeader, mChan, beState) =
 {-| Whether `lamdera live` acts on a message from a browser's /_w socket. Everything
 from this computer. From anyone else (a `lamdera live --serve` visitor, a device
 through --bind), not what only the developer does: switching the env mode, which
-writes the project's files, and saving the backend model, unless the visitor's tab
-is the leader that runs the backend (that is how the model is kept).
+writes the project's files, answering `lamdera timeline`, and saving the backend model,
+unless the visitor's tab is the leader that runs the backend (that is how the model is
+kept).
 -}
 allowedFromClient :: Bool -> Bool -> Text -> Bool
 allowedFromClient remote isLeader text
   | not remote = True
   | T.isPrefixOf "{\"t\":\"env\"," text = False
   | T.isSuffixOf "\"t\":\"p\"}" text = isLeader
+  | Timeline.isAnswer text = False
   | otherwise = True
 
 
@@ -472,6 +481,7 @@ devToolMethods segments =
       -- (serveExperimental takes any path that starts with _x/write)
       | "write" `BS.isPrefixOf` tool -> Just [POST]
       | tool == "editor" -> Just [POST]
+      | tool == "timeline" -> Just [POST]
     "_x" : _ -> Just [GET, HEAD]
     "_c" : _ -> Just [GET, HEAD]
     "_patch" : _ -> Just [GET, HEAD]
@@ -492,6 +502,12 @@ methodName m =
     CONNECT -> "CONNECT"
     PATCH -> "PATCH"
     Method other -> other
+
+
+{-| What `lamdera timeline` asks, see Lamdera.Timeline. -}
+serveTimeline :: Timeline.State -> FilePath -> Int -> IO (Maybe BS.ByteString) -> LiveState -> Snap ()
+serveTimeline timeline root port ifBuilt (mClients, mLeader, _, _) =
+  Timeline.serve timeline root port ifBuilt mClients mLeader
 
 
 openEditorHandler :: FilePath -> Snap ()

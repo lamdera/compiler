@@ -400,6 +400,7 @@ Executable lamdera
         Lamdera.Parse.Extra
         Lamdera.Perf
         Lamdera.Schedule
+        Lamdera.Timeline
         Lamdera.PostCompile
         Lamdera.Project
         Lamdera.Relative

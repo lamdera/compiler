@@ -4,6 +4,8 @@
 // timeline` says about it (see Test.LiveTimeline). PAGE: the app compiled for `lamdera live`.
 
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { T, c, load, world } = require('./tab.js');
 
 const page = process.argv[2];
@@ -202,6 +204,28 @@ check('an app that throws as it starts, and a page where it has not started', ()
   timeline.attach({ getModel: () => null });
   console.error = error;
   assert.match(problem(), /^This page could not start to record: TypeError/);
+});
+
+// extra/dist/live.js in a page whose app throws as it starts, up to what it sends then
+function livePage() {
+  const sent = [];
+  let socket;
+  function WebSocket() { socket = this; this.send = text => sent.push(JSON.parse(text)) }
+  const window = { location: { host: 'localhost' }, __lamdera_timeline_page: T.page, __lamdera_eval: load(page) };
+  const document = { cookie: '', addEventListener() {}, getElementById: () => null };
+  const Elm = { Lamdera: { Live: { init() { throw new Error('TODO') } } } };
+  new Function('window', 'document', 'WebSocket', 'localStorage', 'Elm', fs.readFileSync(path.join(__dirname, '../../extra/dist/live.js'), 'utf8'))(window, document, WebSocket, { getItem: () => null }, Elm);
+  window.setupApp('Lamdera.Live', 'app');
+  assert.throws(() => socket.onmessage({ data: '{"t":"s","c":"client-a","l":"client-a","n":"a"}' }), /TODO/);
+  return { socket, sent };
+}
+
+check('live.js: a page is connected also when the app throws as it starts, and answers only with its key', () => {
+  const { socket, sent } = livePage();
+  const [{ t, n, k: key }] = sent;
+  assert.deepStrictEqual([t, n, key.length >= 16], ['tlrun', 'a', true]);
+  [key, 'another'].forEach((k, q) => socket.onmessage({ data: JSON.stringify({ t: 'tl', k, q, r: { cmd: 'model' } }) }));
+  assert.deepStrictEqual(sent.slice(1), [{ t: 'tla', q: 0, a: { error: 'The app has not started in this page yet.' } }]);
 });
 
 check('a msg with what is not an Elm value (a File)', () => {
