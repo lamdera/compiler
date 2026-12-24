@@ -345,8 +345,10 @@ serveWebsocket root (mClients, mLeader, mChan, beState) =
           Just sid_ ->
             pure $ TE.decodeUtf8 $ cookieValue sid_
 
+      clientId_ <- liftIO newClientId
+
       case mKey of
-        Just key -> do
+        Just _ -> do
           let onJoined clientId totalClients = do
                 leaderChanged <- atomically $ do
                   leader <- readTVar mLeader
@@ -424,10 +426,18 @@ serveWebsocket root (mClients, mLeader, mChan, beState) =
                       SocketServer.broadcastImpl mClients text
 
           WS.runWebSocketsSnap $
-            SocketServer.socketHandler mClients mLeader beState onJoined onReceive (TE.decodeUtf8 key) sessionId
+            SocketServer.socketHandler mClients mLeader beState onJoined onReceive clientId_ sessionId
 
         Nothing ->
           error404 "missing sec-websocket-key header"
+
+{-| The id of a client, on its socket. Not its Sec-WebSocket-Key, which is what production uses:
+the client chooses that, and two with the same one would be one client here.
+-}
+newClientId :: IO ClientId
+newClientId =
+  TE.decodeUtf8 . BSL.toStrict . B.toLazyByteString . B.byteStringHex <$> getEntropy 16
+
 
 {-| Whether `lamdera live` acts on a message from a browser's /_w socket. Everything
 from this computer. From anyone else (a `lamdera live --serve` visitor, a device
