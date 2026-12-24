@@ -22,6 +22,7 @@ module Root
   , objects
   , elmi
   , elmo
+  , unfinished -- @LAMDERA
   --
   , Path(..)
   , toAbsolutePath
@@ -135,6 +136,11 @@ objects    :: Stuff -> FilePath
 details    (Stuff stuff) = stuff </> "d.dat"
 interfaces (Stuff stuff) = stuff </> "i.dat"
 objects    (Stuff stuff) = stuff </> "o.dat"
+
+
+-- @LAMDERA there while a build is writing, see UNFINISHED BUILDS in Elm.Details
+unfinished :: Stuff -> FilePath
+unfinished (Stuff stuff) = stuff </> "unfinished"
 
 
 elmi :: Stuff -> Module.Name -> FilePath
