@@ -18,6 +18,7 @@ import Prelude hiding (cycle)
 import Control.Concurrent.MVar
 import Control.Monad (filterM, mapM_, sequence_)
 import Data.Coerce (coerce)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef) -- @LAMDERA
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Builder as BB -- @LAMDERA
 import qualified Data.ByteString.Lazy as BSL -- @LAMDERA
@@ -50,9 +51,11 @@ import qualified Elm.Docs as Docs
 import qualified Elm.Interface as I
 import qualified Elm.ModuleName as ModuleName
 import qualified Elm.Package as Pkg
+import qualified Elm.Uses as Uses -- @LAMDERA
 import qualified File
 import qualified Json.Encode as E
 import qualified Parse.Module as Parse
+import qualified ProjectInterfaces as Interfaces -- @LAMDERA
 import qualified Reporting
 import qualified Reporting.Annotation as A
 import qualified Reporting.Error as Error
@@ -87,19 +90,28 @@ data Env =
     , _buildID :: Details.BuildID
     , _locals :: Map.Map Module.Name Details.Local
     , _foreigns :: Map.Map Module.Name Details.Foreign
+    , _ifaces :: Interfaces.Interfaces -- @LAMDERA the project's own, see ProjectInterfaces
+    , _confirmed :: IORef (Map.Map Module.Name Details.Local) -- @LAMDERA see STILL CURRENT
     }
 
 
 makeEnv :: Reporting.BKey -> R.Root -> R.Stuff -> Details.Details -> IO Env
 makeEnv key root stuff (Details.Details _ validOutline buildID locals foreigns _) =
+  do  ifaces <- Interfaces.new stuff
+      confirmed <- newIORef Map.empty
+      makeEnvHelp key root stuff validOutline buildID locals foreigns ifaces confirmed
+
+
+makeEnvHelp :: Reporting.BKey -> R.Root -> R.Stuff -> Details.ValidOutline -> Details.BuildID -> Map.Map Module.Name Details.Local -> Map.Map Module.Name Details.Foreign -> Interfaces.Interfaces -> IORef (Map.Map Module.Name Details.Local) -> IO Env
+makeEnvHelp key root stuff validOutline buildID locals foreigns ifaces confirmed =
   case validOutline of
     Details.ValidApp givenSrcDirs ->
       do  srcDirs <- traverse (toAbsoluteSrcDir root) (NE.toList givenSrcDirs)
-          return $ Env key root stuff Mode.Application srcDirs buildID locals foreigns
+          return $ Env key root stuff Mode.Application srcDirs buildID locals foreigns ifaces confirmed
 
     Details.ValidPkg pkg _ _ ->
       do  srcDir <- toAbsoluteSrcDir root (R.Relative "src")
-          return $ Env key root stuff (Mode.Package pkg) [srcDir] buildID locals foreigns
+          return $ Env key root stuff (Mode.Package pkg) [srcDir] buildID locals foreigns ifaces confirmed
 
 
 
@@ -152,10 +164,11 @@ fromExposed writer style root stuff details docsGoal exposed@(NE.List e es) =
         Right foreigns ->
           do  rmvar <- newEmptyMVar
               sched <- makeScheduler stuff statuses -- @LAMDERA see Lamdera.Schedule
+              Details.begin stuff -- @LAMDERA see UNFINISHED BUILDS in Elm.Details
               resultMVars <- Fork.forkWithKey (checkModule writer env foreigns rmvar sched) statuses
               putMVar rmvar resultMVars
               results <- traverse Fork.await resultMVars
-              writeDetails writer stuff details results
+              writeDetails writer env details results
               finalizeExposed writer root docsGoal exposed results
 
 
@@ -209,11 +222,12 @@ fromPaths writer style root stuff details paths =
                   do  -- compile
                       rmvar <- newEmptyMVar
                       sched <- makeScheduler stuff statuses -- @LAMDERA see Lamdera.Schedule
+                      Details.begin stuff -- @LAMDERA see UNFINISHED BUILDS in Elm.Details
                       resultsMVars <- Fork.forkWithKey (checkModule writer env foreigns rmvar sched) statuses
                       putMVar rmvar resultsMVars
                       rrootMVars <- traverse (Fork.fork_ . checkRoot env resultsMVars) sroots
                       results <- traverse Fork.await resultsMVars
-                      writeDetails writer stuff details results
+                      writeDetails writer env details results
                       toArtifacts env foreigns results <$> traverse Fork.await rrootMVars
 
 
@@ -264,7 +278,7 @@ crawlDeps env mvar deps blockedValue =
 
 
 crawlModule :: Env -> MVar StatusDict -> DocsNeed -> Module.Name -> IO Status
-crawlModule env@(Env _ root stuff mode srcDirs buildID locals foreigns) mvar docsNeed name =
+crawlModule env@(Env _ root stuff mode srcDirs buildID locals foreigns _ _) mvar docsNeed name =
   do  let fileName = Module.toFilePath name <.> "elm"
 
       -- @LAMDERA the source* functions are File.exists/getTime/readUtf8, from memory with `lamdera live --memory` (see Ext.MemoryCache, SOURCES)
@@ -282,7 +296,7 @@ crawlModule env@(Env _ root stuff mode srcDirs buildID locals foreigns) mvar doc
                     Nothing ->
                       crawlFile env mvar docsNeed name elm newTime buildID
 
-                    Just local@(Details.Local oldPath oldTime deps _ lastChange _) ->
+                    Just local@(Details.Local oldPath oldTime deps _ lastChange _ _) ->
                       if path /= oldPath || oldTime /= newTime || needsDocs docsNeed
                       then crawlFile env mvar docsNeed name elm newTime lastChange
                       else crawlDeps env mvar deps (SCached local)
@@ -313,7 +327,7 @@ crawlModule env@(Env _ root stuff mode srcDirs buildID locals foreigns) mvar doc
 
 
 crawlFile :: Env -> MVar StatusDict -> DocsNeed -> Module.Name -> AbsoluteElm -> File.Time -> Details.BuildID -> IO Status
-crawlFile env@(Env _ _ stuff mode _ buildID _ _) mvar docsNeed expectedName (AbsoluteElm path) time lastChange =
+crawlFile env@(Env _ _ stuff mode _ buildID _ _ _ _) mvar docsNeed expectedName (AbsoluteElm path) time lastChange =
   do  source <- MemoryCache.sourceReadFor stuff path -- @LAMDERA was File.readUtf8 path
       -- @LAMDERA opt-in timing, see Lamdera.Perf
       result <- Lamdera.Perf.record (Module.toChars expectedName ++ "\tparse") $ MemoryCache.sourceParseFor stuff path time $ Parse.fromByteString mode source
@@ -325,7 +339,7 @@ crawlFile env@(Env _ _ stuff mode _ buildID _ _) mvar docsNeed expectedName (Abs
           let
             !deps = map Src.getImportName imports
             !main = hasMain decls
-            !local = Details.Local path time deps main lastChange buildID
+            !local = Details.Local path time deps main lastChange buildID []
           in
           crawlDeps env mvar deps (SChanged local source modul docsNeed)
 
@@ -367,34 +381,54 @@ data Result
 
 
 data CachedInterface
-  = Unneeded
+  = Unneeded Interfaces.Interfaces -- @LAMDERA where to load it from
   | Loaded I.Interface
   | Corrupted
 
 
 checkModule :: File.Writer R.PROJECT -> Env -> Dependencies -> MVar ResultDict -> Lamdera.Schedule.Scheduler Module.Name -> Module.Name -> Status -> IO Result
-checkModule writer env@(Env _ _ stuff mode _ _ _ _) foreigns resultsMVar sched name status =
+checkModule writer env@(Env _ _ stuff mode _ _ _ _ projectIfaces _) foreigns resultsMVar sched name status =
   -- @LAMDERA compile once a slot is free, critical path first (Lamdera.Schedule)
   let slot = Lamdera.Schedule.withSlot sched name in
   case status of
-    SCached local@(Details.Local path time deps main lastChange lastCompile) ->
+    SCached local@(Details.Local path time deps main lastChange lastCompile alsoUses) ->
       do  results <- readMVar resultsMVar
           -- @LAMDERA opt-in timing, see Lamdera.Perf
-          depsStatus <- Lamdera.Perf.record (Module.toChars name ++ "\tdeps_wait") $ checkDeps stuff results deps lastCompile
-          case depsStatus of
-            DepsChange ifaces -> slot $
+          depsStatus <- Lamdera.Perf.record (Module.toChars name ++ "\tdeps_wait") $ checkDeps results deps lastCompile
+          let
+            cached =
+              do  mvar <- newMVar (Unneeded projectIfaces)
+                  return (RCached main lastChange mvar)
+
+            recompile load =
+              slot $
               -- @LAMDERA with `lamdera live --memory` an unchanged module is not read or parsed again (Ext.MemoryCache, SOURCES)
-              do  source <- MemoryCache.sourceReadFor stuff path
+              do  maybeLoaded <- load
+                  source <- MemoryCache.sourceReadFor stuff path
                   result <- Lamdera.Perf.record (Module.toChars name ++ "\tparse") $ MemoryCache.sourceParseFor stuff path time $ Parse.fromByteString mode source
-                  case result of
-                    Right modul -> compile writer env (DocsNeed False) local source ifaces name modul
-                    Left err ->
+                  case (maybeLoaded, result) of
+                    (Nothing    , _          ) -> return RBlocked
+                    (Just ifaces, Right modul) -> compile writer env (DocsNeed False) local source ifaces name modul
+                    (_          , Left err   ) ->
                       return $ RProblem $
                         Error.Module name path time source (Error.BadSyntax err)
 
-            DepsSame _ _ ->
-              do  mvar <- newMVar Unneeded
-                  return (RCached main lastChange mvar)
+            -- @LAMDERA see STILL CURRENT
+            recompileUnlessCurrent load =
+              do  isCurrent <- Lamdera.Perf.record (Module.toChars name ++ "\tstill_current") $ isStillCurrent env results name lastCompile
+                  if isCurrent
+                    then confirm env name local >> cached
+                    else recompile load
+
+          case depsStatus of
+            DepsChange load ->
+              recompileUnlessCurrent load
+
+            DepsSame same cachedDeps ->
+              do  isSame <- allM (isUnchanged results lastCompile) alsoUses
+                  if isSame
+                    then cached
+                    else recompileUnlessCurrent (loadInterfaces same cachedDeps)
 
             DepsBlock ->
               return RBlocked
@@ -410,16 +444,19 @@ checkModule writer env@(Env _ _ stuff mode _ _ _ _) foreigns resultsMVar sched n
                       Left err ->
                         Error.BadSyntax err
 
-    SChanged local@(Details.Local path time deps _ _ lastCompile) source modul@(Src.Module _ _ imports _ _) docsNeed ->
+    SChanged local@(Details.Local path time deps _ _ lastCompile _) source modul@(Src.Module _ _ imports _ _) docsNeed ->
       do  results <- readMVar resultsMVar
           -- @LAMDERA opt-in timing, see Lamdera.Perf
-          depsStatus <- Lamdera.Perf.record (Module.toChars name ++ "\tdeps_wait") $ checkDeps stuff results deps lastCompile
+          depsStatus <- Lamdera.Perf.record (Module.toChars name ++ "\tdeps_wait") $ checkDeps results deps lastCompile
           case depsStatus of
-            DepsChange ifaces ->
-              slot $ compile writer env docsNeed local source ifaces name modul
+            DepsChange load ->
+              do  maybeLoaded <- load
+                  case maybeLoaded of
+                    Nothing     -> return RBlocked
+                    Just ifaces -> slot $ compile writer env docsNeed local source ifaces name modul
 
             DepsSame same cached ->
-              do  maybeLoaded <- loadInterfaces stuff same cached
+              do  maybeLoaded <- loadInterfaces same cached
                   case maybeLoaded of
                     Nothing     -> return RBlocked
                     Just ifaces -> slot $ compile writer env docsNeed local source ifaces name modul
@@ -448,13 +485,75 @@ checkModule writer env@(Env _ _ stuff mode _ _ _ _) foreigns resultsMVar sched n
 
 
 
--- @LAMDERA the raw bytes of a file, if it is there
-readBytesIfExists :: FilePath -> IO (Maybe B.ByteString)
-readBytesIfExists path =
-  do  exists <- Dir.doesFileExist path
-      if exists
-        then Just <$> B.readFile path
-        else return Nothing
+-- @LAMDERA STILL CURRENT
+--
+-- An unchanged module whose imports have changed compiles again only if something it uses
+-- of them has (see Elm.Uses). When nothing has, it is confirmed: as far as later builds
+-- can tell, it compiled in this one.
+--
+-- What a module uses is not always from a module it imports. In
+--
+--     view : Context -> Html msg
+--     view context =
+--       text context.texts.title
+--
+-- the field `title` can come from a record alias in a module that only the module of
+-- Context imports. So each module also remembers those modules (Details._alsoUses), and is
+-- checked when one of them has changed though none of its imports has.
+
+
+isStillCurrent :: Env -> ResultDict -> Module.Name -> Details.BuildID -> IO Bool
+isStillCurrent env results name lastCompile =
+  do  maybeUses <- MemoryCache.readUses (_stuff env) name
+      case maybeUses of
+        Nothing   -> return False
+        Just uses -> allM (isCurrent uses) (Uses.modules uses)
+  where
+    isCurrent uses other =
+      do  isSame <- isUnchanged results lastCompile other
+          if isSame
+            then return True
+            else
+              do  maybePrints <- Interfaces.loadPrints (_ifaces env) other
+                  return $ maybe False (Uses.stillCurrent uses other) maybePrints
+
+
+{-| Whether the interface of a module is the one there was at the given build.
+
+The imports of a module are done by the time this is asked, and so is everything they
+import. A module that is not done is one that they used to import, before the last change.
+-}
+isUnchanged :: ResultDict -> Details.BuildID -> Module.Name -> IO Bool
+isUnchanged results lastCompile name =
+  case Map.lookup name results of
+    Nothing   -> return False
+    Just mvar -> maybe False hasNotChanged <$> Fork.tryAwait mvar
+  where
+    hasNotChanged result =
+      case result of
+        RNew  local _ _ _      -> Details._lastChange local <= lastCompile
+        RSame local _ _ _      -> Details._lastChange local <= lastCompile
+        RCached _ lastChange _ -> lastChange <= lastCompile
+        RNotFound _            -> False
+        RProblem _             -> False
+        RBlocked               -> False
+        RForeign _             -> False
+        RKernel                -> False
+
+
+confirm :: Env -> Module.Name -> Details.Local -> IO ()
+confirm env name local =
+  atomicModifyIORef' (_confirmed env) $ \dict ->
+    (Map.insert name (local { Details._lastCompile = _buildID env }) dict, ())
+
+
+allM :: (a -> IO Bool) -> [a] -> IO Bool
+allM isGood xs =
+  case xs of
+    []   -> return True
+    y:ys ->
+      do  good <- isGood y
+          if good then allM isGood ys else return False
 
 
 
@@ -474,8 +573,8 @@ makeScheduler stuff statuses =
 statusDeps :: Status -> [Module.Name]
 statusDeps status =
   case status of
-    SCached (Details.Local _ _ deps _ _ _) -> deps
-    SChanged (Details.Local _ _ deps _ _ _) _ _ _ -> deps
+    SCached (Details.Local _ _ deps _ _ _ _) -> deps
+    SChanged (Details.Local _ _ deps _ _ _ _) _ _ _ -> deps
     _ -> []
 
 
@@ -486,7 +585,7 @@ statusCost stuff status =
     SChanged _ source _ _ ->
       return (1 + B.length source `div` 1024)
 
-    SCached (Details.Local path _ _ _ _ _) ->
+    SCached (Details.Local path _ _ _ _ _ _) ->
       do  size <- MemoryCache.sourceSizeFor stuff path -- @LAMDERA was Dir.getFileSize path (a stat per cached module per build)
           return (1 + fromIntegral size `div` 1024)
 
@@ -499,50 +598,50 @@ statusCost stuff status =
 
 
 data DepsStatus
-  = DepsChange (Map.Map Module.Name I.Interface)
+  = DepsChange (IO (Maybe (Map.Map Module.Name I.Interface))) -- @LAMDERA loads the interfaces, which it may turn out are not needed (STILL CURRENT)
   | DepsSame [Dep] [CDep]
   | DepsBlock
   | DepsNotFound (NE.List (Module.Name, Import.Problem))
 
 
-checkDeps :: R.Stuff -> ResultDict -> [Module.Name] -> Details.BuildID -> IO DepsStatus
-checkDeps stuff results deps lastCompile =
-  checkDepsHelp stuff results deps [] [] [] [] False Details.zero lastCompile
+checkDeps :: ResultDict -> [Module.Name] -> Details.BuildID -> IO DepsStatus
+checkDeps results deps lastCompile =
+  checkDepsHelp results deps [] [] [] [] False Details.zero lastCompile
 
 
 type Dep = (Module.Name, I.Interface)
 type CDep = (Module.Name, MVar CachedInterface)
 
 
-checkDepsHelp :: R.Stuff -> ResultDict -> [Module.Name] -> [Dep] -> [Dep] -> [CDep] -> [(Module.Name,Import.Problem)] -> Bool -> Details.BuildID -> Details.BuildID -> IO DepsStatus
-checkDepsHelp stuff results deps new same cached importProblems isBlocked lastDepChange lastCompile =
+checkDepsHelp :: ResultDict -> [Module.Name] -> [Dep] -> [Dep] -> [CDep] -> [(Module.Name,Import.Problem)] -> Bool -> Details.BuildID -> Details.BuildID -> IO DepsStatus
+checkDepsHelp results deps new same cached importProblems isBlocked lastDepChange lastCompile =
   case deps of
     dep:otherDeps ->
       do  result <- Fork.await $ $(Map.require 'checkDepsHelp) dep results Module.toChars
           case result of
-            RNew (Details.Local _ _ _ _ lastChange _) iface _ _ ->
-              checkDepsHelp stuff results otherDeps ((dep,iface) : new) same cached importProblems isBlocked (max lastChange lastDepChange) lastCompile
+            RNew (Details.Local _ _ _ _ lastChange _ _) iface _ _ ->
+              checkDepsHelp results otherDeps ((dep,iface) : new) same cached importProblems isBlocked (max lastChange lastDepChange) lastCompile
 
-            RSame (Details.Local _ _ _ _ lastChange _) iface _ _ ->
-              checkDepsHelp stuff results otherDeps new ((dep,iface) : same) cached importProblems isBlocked (max lastChange lastDepChange) lastCompile
+            RSame (Details.Local _ _ _ _ lastChange _ _) iface _ _ ->
+              checkDepsHelp results otherDeps new ((dep,iface) : same) cached importProblems isBlocked (max lastChange lastDepChange) lastCompile
 
             RCached _ lastChange mvar ->
-              checkDepsHelp stuff results otherDeps new same ((dep,mvar) : cached) importProblems isBlocked (max lastChange lastDepChange) lastCompile
+              checkDepsHelp results otherDeps new same ((dep,mvar) : cached) importProblems isBlocked (max lastChange lastDepChange) lastCompile
 
             RNotFound prob ->
-              checkDepsHelp stuff results otherDeps new same cached ((dep,prob) : importProblems) True lastDepChange lastCompile
+              checkDepsHelp results otherDeps new same cached ((dep,prob) : importProblems) True lastDepChange lastCompile
 
             RProblem _ ->
-              checkDepsHelp stuff results otherDeps new same cached importProblems True lastDepChange lastCompile
+              checkDepsHelp results otherDeps new same cached importProblems True lastDepChange lastCompile
 
             RBlocked ->
-              checkDepsHelp stuff results otherDeps new same cached importProblems True lastDepChange lastCompile
+              checkDepsHelp results otherDeps new same cached importProblems True lastDepChange lastCompile
 
             RForeign iface ->
-              checkDepsHelp stuff results otherDeps new ((dep,iface) : same) cached importProblems isBlocked lastDepChange lastCompile
+              checkDepsHelp results otherDeps new ((dep,iface) : same) cached importProblems isBlocked lastDepChange lastCompile
 
             RKernel ->
-              checkDepsHelp stuff results otherDeps new same cached importProblems isBlocked lastDepChange lastCompile
+              checkDepsHelp results otherDeps new same cached importProblems isBlocked lastDepChange lastCompile
 
 
     [] ->
@@ -558,10 +657,7 @@ checkDepsHelp stuff results deps new same cached importProblems isBlocked lastDe
             return $ DepsSame same cached
 
           else
-            do  maybeLoaded <- loadInterfaces stuff same cached
-                case maybeLoaded of
-                  Nothing     -> return DepsBlock
-                  Just ifaces -> return $ DepsChange $ Map.union (Map.fromList new) ifaces
+            return $ DepsChange $ fmap (Map.union (Map.fromList new)) <$> loadInterfaces same cached
 
 
 
@@ -569,7 +665,7 @@ checkDepsHelp stuff results deps new same cached importProblems isBlocked lastDe
 
 
 toImportErrors :: Env -> ResultDict -> [Src.Import] -> NE.List (Module.Name, Import.Problem) -> NE.List Import.Error
-toImportErrors (Env _ _ _ _ _ _ locals foreigns) results imports problems =
+toImportErrors (Env _ _ _ _ _ _ locals foreigns _ _) results imports problems =
   let
     knownModules =
       Set.unions
@@ -594,9 +690,9 @@ toImportErrors (Env _ _ _ _ _ _ locals foreigns) results imports problems =
 -- LOAD CACHED INTERFACES
 
 
-loadInterfaces :: R.Stuff -> [Dep] -> [CDep] -> IO (Maybe (Map.Map Module.Name I.Interface))
-loadInterfaces stuff same cached =
-  do  loading <- traverse (\(n,v) -> Fork.fork n (loadInterface stuff n v)) cached
+loadInterfaces :: [Dep] -> [CDep] -> IO (Maybe (Map.Map Module.Name I.Interface))
+loadInterfaces same cached =
+  do  loading <- traverse (\(n,v) -> Fork.fork n (loadInterface n v)) cached
       maybeLoaded <- traverse Fork.await loading
       case sequence maybeLoaded of
         Nothing ->
@@ -606,8 +702,8 @@ loadInterfaces stuff same cached =
           return $ Just $ Map.union (Map.fromList loaded) (Map.fromList same)
 
 
-loadInterface :: R.Stuff -> Module.Name -> MVar CachedInterface -> IO (Maybe Dep)
-loadInterface stuff name ciMvar =
+loadInterface :: Module.Name -> MVar CachedInterface -> IO (Maybe Dep)
+loadInterface name ciMvar =
   do  cachedInterface <- takeMVar ciMvar
       case cachedInterface of
         Corrupted ->
@@ -618,8 +714,8 @@ loadInterface stuff name ciMvar =
           do  putMVar ciMvar cachedInterface
               return (Just (name, iface))
 
-        Unneeded ->
-          do  maybeIface <- MemoryCache.readElmiFor stuff name -- @LAMDERA was File.readBytes I.dInterface (R.elmi stuff name)
+        Unneeded projectIfaces ->
+          do  maybeIface <- Interfaces.load projectIfaces name -- @LAMDERA was File.readBytes I.dInterface (R.elmi stuff name)
               case maybeIface of
                 Nothing ->
                   do  putMVar ciMvar Corrupted
@@ -699,8 +795,8 @@ addToGraph name status graph =
   where
     dependencies =
       case status of
-        SCached  (Details.Local _ _ deps _ _ _)       -> deps
-        SChanged (Details.Local _ _ deps _ _ _) _ _ _ -> deps
+        SCached  (Details.Local _ _ deps _ _ _ _)       -> deps
+        SChanged (Details.Local _ _ deps _ _ _ _) _ _ _ -> deps
         SBadImport _                                  -> []
         SBadSyntax _ _ _ _                            -> []
         SForeign _                                    -> []
@@ -731,7 +827,7 @@ rootStatusToNamePathPair :: RootStatus -> Maybe (Module.Name, OneOrMore.OneOrMor
 rootStatusToNamePathPair sroot =
   case sroot of
     SInside _                                                               -> Nothing
-    SOutsideOk (Details.Local path _ _ _ _ _) _ (Src.Module header _ _ _ _) -> Just (Src.getName header, OneOrMore.one path)
+    SOutsideOk (Details.Local path _ _ _ _ _ _) _ (Src.Module header _ _ _ _) -> Just (Src.getName header, OneOrMore.one path)
     SOutsideErr _                                                           -> Nothing
 
 
@@ -745,8 +841,8 @@ checkOutside name paths =
 checkInside :: Module.Name -> FilePath -> Status -> Either Exit.BuildProjectProblem ()
 checkInside name p1 status =
   case status of
-    SCached  (Details.Local p2 _ _ _ _ _)       -> Left (Exit.BP_RootNameDuplicate name p1 p2)
-    SChanged (Details.Local p2 _ _ _ _ _) _ _ _ -> Left (Exit.BP_RootNameDuplicate name p1 p2)
+    SCached  (Details.Local p2 _ _ _ _ _ _)       -> Left (Exit.BP_RootNameDuplicate name p1 p2)
+    SChanged (Details.Local p2 _ _ _ _ _ _) _ _ _ -> Left (Exit.BP_RootNameDuplicate name p1 p2)
     SBadImport _                                -> Right ()
     SBadSyntax _ _ _ _                          -> Right ()
     SForeign _                                  -> Right ()
@@ -758,14 +854,15 @@ checkInside name p1 status =
 
 
 compile :: File.Writer R.PROJECT -> Env -> DocsNeed -> Details.Local -> B.ByteString -> Map.Map Module.Name I.Interface -> Module.Name -> Src.Module -> IO Result
-compile writer (Env key root stuff mode _ buildID _ _) docsNeed (Details.Local path time deps main lastChange _) source ifaces name modul =
+compile writer (Env key root stuff mode _ buildID _ _ projectIfaces _) docsNeed (Details.Local path time deps main lastChange _ _) source ifaces name modul =
   let
     -- @LAMDERA opt-in timing, see Lamdera.Perf
     perf :: String -> IO a -> IO a
     perf label = Lamdera.Perf.record (Module.toChars name ++ "\t" ++ label)
   in
   perf "module" $
-  do  result <- Compile.compile (Just (FP.makeRelative (R.toFilePath root) path)) mode ifaces name modul
+  do  watch <- Uses.watch (ModuleName.Canonical (Mode.toPackage mode) name) -- @LAMDERA
+      result <- Compile.compile watch (Just (FP.makeRelative (R.toFilePath root) path)) mode ifaces name modul
       case result of
         Right (Compile.Artifacts tpd iface objects) ->
           do  docResult <- makeDocs docsNeed tpd
@@ -775,57 +872,41 @@ compile writer (Env key root stuff mode _ buildID _ _) docsNeed (Details.Local p
                     Error.Module name path time source (Error.BadDocs err)
 
                 Right docs ->
-                  do  -- @LAMDERA with `lamdera live --memory` the artifacts stay only in memory, see
-                      -- Ext.MemoryCache, and the new interface is compared as a value with the kept
-                      -- one (there are no old bytes to compare with; an unchanged interface keeps
-                      -- the kept, shared value). Without it, the byte comparison below.
+                  do  -- @LAMDERA the artifacts are also kept in memory with `lamdera live`, and only
+                      -- there with `lamdera live --memory` (see Ext.MemoryCache)
                       memory <- MemoryCache.forStuff stuff
-                      case memory of
-                        Just store | MemoryCache.backing store == MemoryCache.InMemory ->
-                          do  perf "elmo_write" $ MemoryCache.writeElmo memory writer stuff name objects
-                              maybeOldi <- perf "elmi_read_old" $ MemoryCache.readElmi memory stuff name
-                              case maybeOldi of
-                                Just oldi | oldi == iface ->
-                                  do  -- iface should be fully forced by equality check
-                                      Reporting.report key Reporting.BDone
-                                      let local = Details.Local path time deps main lastChange buildID
-                                      return (RSame local (MemoryCache.keepSame memory oldi iface) objects docs)
+                      MemoryCache.forgetUses memory stuff name -- @LAMDERA see UNFINISHED BUILDS in Elm.Details
+                      perf "elmo_write" $ MemoryCache.writeElmo memory writer stuff name objects -- @LAMDERA was File.writeBytes writer (R.elmo stuff name) Opt.eLocalGraph objects
 
-                                _ ->
-                                  do  -- iface may be lazy still
-                                      iface_ <- perf "elmi_write" $ MemoryCache.writeElmi memory writer stuff name iface
-                                      Reporting.report key Reporting.BDone
-                                      let local = Details.Local path time deps main buildID buildID
-                                      return (RNew local iface_ objects docs)
+                      -- @LAMDERA compare the bytes of the new interface with the old ones, instead of
+                      -- decoding the old interface and comparing values. Encoding is a function
+                      -- of the value (Test.ElmiTypeTable: it round trips, re-encoding gives the
+                      -- same bytes), so equal bytes are equal interfaces. The encoding is needed
+                      -- to write it anyway, and decoding the old interface of every recompiled
+                      -- module was a fifth of a Types.elm rebuild in a profile of a large app.
+                      let ifaceBytes = BSL.toStrict (BB.toLazyByteString (I.eProjectInterface iface))
+                      maybeOldBytes <- perf "elmi_read_old" $ MemoryCache.readElmi memory stuff name
+                      let isSame = maybeOldBytes == Just ifaceBytes
+                      if isSame
+                        then return ()
+                        else perf "elmi_write" $ MemoryCache.writeElmi memory writer stuff name ifaceBytes
 
-                        -- @LAMDERA (with plain `lamdera live` the store is OnDisk: the same writes, and
-                        -- it keeps the values too, see MemoryCache.writeElmo/sameOnDisk/wroteElmi)
-                        _ ->
-                          do  let elmi = R.elmi stuff name
-                              perf "elmo_write" $ MemoryCache.writeElmo memory writer stuff name objects -- @LAMDERA was File.writeBytes writer (R.elmo stuff name) Opt.eLocalGraph objects
-                              -- @LAMDERA compare the new interface's bytes with the file, instead of
-                              -- decoding the old interface and comparing values. Encoding is a function
-                              -- of the value (Test.ElmiTypeTable: it round trips, re-encoding gives the
-                              -- same bytes), so equal bytes are equal interfaces. The encoding is needed
-                              -- to write it anyway, and decoding the old interface of every recompiled
-                              -- module was a fifth of a Types.elm rebuild in a profile of a large app.
-                              let ifaceBytes = BSL.toStrict (BB.toLazyByteString (I.eInterface iface))
-                              maybeOldBytes <- perf "elmi_read_old" $ readBytesIfExists elmi
-                              case maybeOldBytes of
-                                Just oldBytes | oldBytes == ifaceBytes ->
-                                  do  -- iface should be fully forced by equality check
-                                      iface_ <- MemoryCache.sameOnDisk memory stuff name iface -- @LAMDERA
-                                      Reporting.report key Reporting.BDone
-                                      let local = Details.Local path time deps main lastChange buildID
-                                      return (RSame local iface_ objects docs)
+                      -- @LAMDERA what it uses, now that everything it looks at has been looked at
+                      uses <- perf "elmu_write" $
+                        do  uses <- Uses.finish watch (Interfaces.loadPrints projectIfaces)
+                            MemoryCache.writeUses memory writer stuff name uses
+                            return uses
 
-                                _ ->
-                                  do  -- iface may be lazy still
-                                      perf "elmi_write" $ File.writeBuilder writer elmi (BB.byteString ifaceBytes)
-                                      iface_ <- MemoryCache.wroteElmi memory stuff name iface -- @LAMDERA
-                                      Reporting.report key Reporting.BDone
-                                      let local = Details.Local path time deps main buildID buildID
-                                      return (RNew local iface_ objects docs)
+                      -- @LAMDERA the interface as anyone else will read it, see ProjectInterfaces.add
+                      maybeIface <- perf "elmi_add" $ Interfaces.add projectIfaces name ifaceBytes
+                      Reporting.report key Reporting.BDone
+                      let iface_ = Maybe.fromMaybe iface maybeIface
+                          alsoUses = filter (`List.notElem` deps) (Uses.modules uses)
+                          toLocal change = Details.Local path time deps main change buildID alsoUses
+                      return $
+                        if isSame
+                          then RSame (toLocal lastChange) iface_ objects docs
+                          else RNew  (toLocal buildID   ) iface_ objects docs
 
         Left err ->
           return $ RProblem $
@@ -836,11 +917,12 @@ compile writer (Env key root stuff mode _ buildID _ _) docsNeed (Details.Local p
 -- WRITE DETAILS
 
 
-writeDetails :: File.Writer R.PROJECT -> R.Stuff -> Details.Details -> Map.Map Module.Name Result -> IO ()
-writeDetails writer stuff (Details.Details time outline buildID locals foreigns extras) results =
-  -- @LAMDERA was File.writeBytes writer (R.details stuff) Details.eDetails, Details.write also keeps them in memory with `lamdera live` (only there with --memory)
-  Details.write writer stuff $
-    Details.Details time outline buildID (Map.foldrWithKey addNewLocal locals results) foreigns extras
+writeDetails :: File.Writer R.PROJECT -> Env -> Details.Details -> Map.Map Module.Name Result -> IO ()
+writeDetails writer env (Details.Details time outline buildID locals foreigns extras) results =
+  do  confirmed <- readIORef (_confirmed env) -- @LAMDERA see STILL CURRENT
+      -- @LAMDERA was File.writeBytes writer (R.details stuff) Details.eDetails, Details.write also keeps them in memory with `lamdera live` (only there with --memory)
+      Details.write writer (_stuff env) $
+        Details.Details time outline buildID (Map.foldrWithKey addNewLocal (Map.union confirmed locals) results) foreigns extras
 
 
 addNewLocal :: Module.Name -> Result -> Map.Map Module.Name Details.Local -> Map.Map Module.Name Details.Local
@@ -978,7 +1060,7 @@ data ReplArtifacts =
 fromRepl :: File.Writer R.PROJECT -> R.Root -> R.Stuff -> Details.Details -> B.ByteString -> IO (Either Exit.Repl ReplArtifacts)
 fromRepl writer root stuff details source =
   Type.Type.withSharedTables $ -- @LAMDERA the type checker's shared tables last one build
-  do  env@(Env _ _ _ mode _ _ _ _) <- makeEnv Reporting.ignorer root stuff details
+  do  env@(Env _ _ _ mode _ _ _ _ _ _) <- makeEnv Reporting.ignorer root stuff details
       result <- Parse.fromByteString mode source
       case result of
         Left syntaxError ->
@@ -1001,22 +1083,26 @@ fromRepl writer root stuff details source =
                 Right foreigns ->
                   do  rmvar <- newEmptyMVar
                       sched <- makeScheduler stuff statuses -- @LAMDERA see Lamdera.Schedule
+                      Details.begin stuff -- @LAMDERA see UNFINISHED BUILDS in Elm.Details
                       resultMVars <- Fork.forkWithKey (checkModule writer env foreigns rmvar sched) statuses
                       putMVar rmvar resultMVars
                       results <- traverse Fork.await resultMVars
-                      writeDetails writer stuff details results
-                      depsStatus <- checkDeps stuff resultMVars deps Details.zero
+                      writeDetails writer env details results
+                      depsStatus <- checkDeps resultMVars deps Details.zero
                       finalizeReplArtifacts env source modul depsStatus resultMVars results
 
 
 finalizeReplArtifacts :: Env -> B.ByteString -> Src.Module -> DepsStatus -> ResultDict -> Map.Map Module.Name Result -> IO (Either Exit.Repl ReplArtifacts)
-finalizeReplArtifacts env@(Env _ root stuff mode _ _ _ _) source modul@(Src.Module headers _ imports _ _) depsStatus resultMVars results =
+finalizeReplArtifacts env@(Env _ root _ mode _ _ _ _ _ _) source modul@(Src.Module headers _ imports _ _) depsStatus resultMVars results =
   case depsStatus of
-    DepsChange ifaces ->
-      compileInput ifaces
+    DepsChange load ->
+      do  maybeLoaded <- load
+          case maybeLoaded of
+            Just ifaces -> compileInput ifaces
+            Nothing     -> return $ Left $ Exit.ReplBadCache
 
     DepsSame same cached ->
-      do  maybeLoaded <- loadInterfaces stuff same cached
+      do  maybeLoaded <- loadInterfaces same cached
           case maybeLoaded of
             Just ifaces -> compileInput ifaces
             Nothing     -> return $ Left $ Exit.ReplBadCache
@@ -1032,7 +1118,7 @@ finalizeReplArtifacts env@(Env _ root stuff mode _ _ _ _) source modul@(Src.Modu
 
   where
     compileInput ifaces =
-      do  result <- Compile.compile Nothing mode ifaces (Src.getName headers) modul -- @LAMDERA maybePath
+      do  result <- Compile.compile Uses.unwatched Nothing mode ifaces (Src.getName headers) modul -- @LAMDERA unwatched, maybePath
           case result of
             Right (Compile.Artifacts tpd iface objs) ->
               let
@@ -1107,7 +1193,7 @@ getRootInfo env path =
 
 
 getRootInfoHelp :: Env -> FilePath -> FilePath -> IO (Either Exit.BuildProjectProblem RootInfo)
-getRootInfoHelp (Env _ _ _ _ srcDirs _ _ _) path absolutePath =
+getRootInfoHelp (Env _ _ _ _ srcDirs _ _ _ _ _) path absolutePath =
   let
     (dirs, file) = FP.splitFileName absolutePath
     (final, ext) = FP.splitExtension file
@@ -1195,7 +1281,7 @@ data RootStatus
 
 
 crawlRoot :: Env -> MVar StatusDict -> RootLocation -> IO RootStatus
-crawlRoot env@(Env _ _ _ mode _ buildID _ _) mvar root =
+crawlRoot env@(Env _ _ _ mode _ buildID _ _ _ _) mvar root =
   case root of
     LInside name ->
       do  statusDict <- takeMVar mvar
@@ -1213,7 +1299,7 @@ crawlRoot env@(Env _ _ _ mode _ buildID _ _) mvar root =
               let
                 !deps = map Src.getImportName imports
                 !main = hasMain decls
-                !local = Details.Local path time deps main buildID buildID
+                !local = Details.Local path time deps main buildID buildID []
               in
               crawlDeps env mvar deps (SOutsideOk local source modul)
                 & Lamdera.alternativeImplementationWhen (lamderaIsLiveHarnessModule modul)
@@ -1236,7 +1322,7 @@ data RootResult
 
 
 checkRoot :: Env -> ResultDict -> RootStatus -> IO RootResult
-checkRoot env@(Env _ _ stuff _ _ _ _ _) results rootStatus =
+checkRoot env results rootStatus =
   case rootStatus of
     SInside name ->
       return (RInside name)
@@ -1244,14 +1330,17 @@ checkRoot env@(Env _ _ stuff _ _ _ _ _) results rootStatus =
     SOutsideErr err ->
       return (ROutsideErr err)
 
-    SOutsideOk local@(Details.Local path time deps _ _ lastCompile) source modul@(Src.Module header _ imports _ _) ->
-      do  depsStatus <- checkDeps stuff results deps lastCompile
+    SOutsideOk local@(Details.Local path time deps _ _ lastCompile _) source modul@(Src.Module header _ imports _ _) ->
+      do  depsStatus <- checkDeps results deps lastCompile
           case depsStatus of
-            DepsChange ifaces ->
-              compileOutside env local source ifaces modul
+            DepsChange load ->
+              do  maybeLoaded <- load
+                  case maybeLoaded of
+                    Nothing     -> return ROutsideBlocked
+                    Just ifaces -> compileOutside env local source ifaces modul
 
             DepsSame same cached ->
-              do  maybeLoaded <- loadInterfaces stuff same cached
+              do  maybeLoaded <- loadInterfaces same cached
                   case maybeLoaded of
                     Nothing     -> return ROutsideBlocked
                     Just ifaces -> compileOutside env local source ifaces modul
@@ -1265,9 +1354,9 @@ checkRoot env@(Env _ _ stuff _ _ _ _ _) results rootStatus =
 
 
 compileOutside :: Env -> Details.Local -> B.ByteString -> Map.Map Module.Name I.Interface -> Src.Module -> IO RootResult
-compileOutside (Env key root _ mode _ _ _ _) (Details.Local path time _ _ _ _) source ifaces modul@(Src.Module header _ _ _ _) =
+compileOutside (Env key root _ mode _ _ _ _ _ _) (Details.Local path time _ _ _ _ _) source ifaces modul@(Src.Module header _ _ _ _) =
   do  let name = Src.getName header
-      result <- Compile.compile (Just (FP.makeRelative (R.toFilePath root) path)) mode ifaces name modul -- @LAMDERA maybePath
+      result <- Compile.compile Uses.unwatched (Just (FP.makeRelative (R.toFilePath root) path)) mode ifaces name modul -- @LAMDERA maybePath
       case result of
         Right (Compile.Artifacts _ iface objs) ->
           do  Reporting.report key Reporting.BDone
@@ -1287,7 +1376,7 @@ data Root
 
 
 toArtifacts :: Env -> Dependencies -> Map.Map Module.Name Result -> NE.List RootResult -> Either Exit.BuildProblem Artifacts
-toArtifacts (Env _ root _ mode _ _ _ _) foreigns results rootResults =
+toArtifacts (Env _ root _ mode _ _ _ _ _ _) foreigns results rootResults =
   case gatherProblemsOrMains results rootResults of
     Left (NE.List e es) ->
       Left (Exit.BuildBadModules root e es)

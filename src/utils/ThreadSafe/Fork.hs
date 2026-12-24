@@ -1,6 +1,7 @@
 module ThreadSafe.Fork
   ( SafeMVar
   , await
+  , tryAwait -- @LAMDERA
   , cached
   --
   , fork_
@@ -13,7 +14,7 @@ module ThreadSafe.Fork
 
 
 import Control.Concurrent (forkIO)
-import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, putMVar, readMVar)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, putMVar, readMVar, tryReadMVar)
 import Control.Exception (Exception(..), SomeException, throwIO)
 import qualified Data.Map as Map
 
@@ -34,6 +35,16 @@ await (SafeMVar mvar) =
       case result of
         Right a -> return a
         Left  x -> throwIO x
+
+
+-- @LAMDERA Nothing when it is not there yet
+tryAwait :: SafeMVar a -> IO (Maybe a)
+tryAwait (SafeMVar mvar) =
+  do  result <- tryReadMVar mvar
+      case result of
+        Nothing        -> return Nothing
+        Just (Right a) -> return (Just a)
+        Just (Left  x) -> throwIO x
 
 
 cached :: a -> IO (SafeMVar a)

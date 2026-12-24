@@ -42,6 +42,7 @@ import qualified Bytes.Decode as D
 import qualified Bytes.Encode as E
 import qualified Elm.Interface as I
 import qualified File
+import qualified Test.ElmiTypeTable
 import qualified Lamdera.Compile
 import qualified String as S
 
@@ -107,12 +108,9 @@ suite = tests
             Lamdera.unsetEnv "LDEBUG"
             Lamdera.Compile.makeDev project ["src/Main.elm"]
 
-          elmiM <- io $ findFile (project </> "elm-stuff") "Wide.elmi"
-          elmi <- maybe (crash "Wide.elmi was not written") pure elmiM
-
-          -- File.readBytes is what the build uses for cached modules: Nothing here is
+          -- This is what the build uses for cached modules: Nothing here is
           -- the "Corrupt File" path that failed a large app's deploy.
-          ifaceM <- io $ File.readBytes I.dInterface elmi
+          ifaceM <- io $ Test.ElmiTypeTable.loadInterface project "Wide"
           realIface <- maybe (crash "Wide.elmi could not be read back") pure ifaceM
           -- @LAMDERA the shapes below are looked at in the Elm 0.19.3 form
           let iface = Convert.fromInterface Convert.noNames realIface

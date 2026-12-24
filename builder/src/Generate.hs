@@ -33,6 +33,7 @@ import qualified File
 import qualified Generate.JavaScript as JS
 import qualified Generate.Mode as Mode
 import qualified Nitpick.Debug as Nitpick
+import qualified ProjectInterfaces -- @LAMDERA
 import qualified Reporting.Exit as Exit
 import qualified Reporting.Task as Task
 import qualified Root as R
@@ -63,7 +64,7 @@ type Task a =
 debug :: R.Stuff -> Details.Details -> Build.Artifacts -> Task B.Builder
 debug stuff details (Build.Artifacts pkg ifaces roots modules) =
   do  loading <- loadObjects stuff details modules
-      types   <- loadTypes stuff ifaces modules
+      types   <- loadTypes ifaces modules
       objects <- finalizeObjects loading
       let mode = Mode.Dev (Just types)
       let graph_ = objectsToGlobalGraph objects
@@ -283,10 +284,10 @@ objectsToGlobalGraph (Objects globals locals) =
 -- LOAD TYPES
 
 
-loadTypes :: R.Stuff -> Map.Map ModuleName.Canonical I.DependencyInterface -> [Build.Module] -> Task Extract.Types
-loadTypes stuff ifaces modules =
+loadTypes :: Map.Map ModuleName.Canonical I.DependencyInterface -> [Build.Module] -> Task Extract.Types
+loadTypes ifaces modules =
   Task.eio id $
-  do  mvars <- traverse (loadTypesHelp stuff) modules
+  do  mvars <- traverse loadTypesHelp modules
       let !foreigns = Extract.mergeMany (Map.elems (Map.mapWithKey Extract.fromDependencyInterface ifaces))
       results <- traverse Fork.await mvars
       case sequence results of
@@ -294,8 +295,8 @@ loadTypes stuff ifaces modules =
         Nothing -> return (Left Exit.GenerateCannotLoadArtifacts)
 
 
-loadTypesHelp :: R.Stuff -> Build.Module -> IO (Fork.SafeMVar (Maybe Extract.Types))
-loadTypesHelp stuff modul =
+loadTypesHelp :: Build.Module -> IO (Fork.SafeMVar (Maybe Extract.Types))
+loadTypesHelp modul =
   case modul of
     Build.Fresh name iface _ ->
       Fork.cached $ Just $ Extract.fromInterface name iface
@@ -303,9 +304,9 @@ loadTypesHelp stuff modul =
     Build.Cached name _ ciMVar ->
       do  cachedInterface <- readMVar ciMVar
           case cachedInterface of
-            Build.Unneeded ->
+            Build.Unneeded projectIfaces ->
               Fork.fork name $
-                do  maybeIface <- MemoryCache.readElmiFor stuff name -- @LAMDERA was File.readBytes I.dInterface (R.elmi stuff name)
+                do  maybeIface <- ProjectInterfaces.load projectIfaces name -- @LAMDERA was File.readBytes I.dInterface (R.elmi stuff name)
                     return $ Extract.fromInterface name <$> maybeIface
 
             Build.Loaded iface ->

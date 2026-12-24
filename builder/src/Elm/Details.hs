@@ -15,6 +15,7 @@ module Elm.Details
   , eDetails, dDetails
   --
   , isCompatibleAppElmVersion -- @LAMDERA exposed for Test.MultiVersion
+  , begin -- @LAMDERA
   , write -- @LAMDERA
   , fromMemory -- @LAMDERA
   )
@@ -38,7 +39,7 @@ import qualified Data.Set as Set
 import qualified Data.Utf8 as Utf8
 import Data.Word (Word64)
 import qualified System.Directory as Dir
-import System.FilePath ((</>), (<.>))
+import System.FilePath ((</>), (<.>), takeDirectory)
 
 import qualified Bytes.Decode as D
 import qualified Bytes.Encode as E
@@ -61,6 +62,7 @@ import qualified Elm.Kernel as Kernel
 import qualified Elm.ModuleName as ModuleName
 import qualified Elm.Outline as Outline
 import qualified Elm.Package as Pkg
+import qualified Elm.Uses as Uses -- @LAMDERA
 import qualified Elm.Version as V
 import qualified File
 import qualified Http
@@ -106,6 +108,13 @@ zero =
   BuildID 0
 
 
+-- @LAMDERA was zero, but a module with a _lastCompile of zero has to be older than any
+-- change of its imports, see checkEverything
+firstBuild :: BuildID
+firstBuild =
+  BuildID 1
+
+
 data ValidOutline
   = ValidApp (NE.List R.Path)
   | ValidPkg Pkg.Name [Module.Name] (Map.Map Pkg.Name V.Version {- for docs in reactor -})
@@ -132,6 +141,7 @@ data Local =
     , _main :: Bool
     , _lastChange :: BuildID
     , _lastCompile :: BuildID
+    , _alsoUses :: [Module.Name] -- @LAMDERA modules it uses something of without importing them, see STILL CURRENT in Build
     }
 
 
@@ -203,8 +213,56 @@ loadFromDisk writer style root stuff =
 
         Just details@(Details oldTime _ (BuildID n) _ _ _) ->
           if oldTime == newTime
-          then return (Right details { _buildID = BuildID (n + 1) })
+          then
+            do  wasCutShort <- File.exists (R.unfinished stuff) -- @LAMDERA see UNFINISHED BUILDS
+                return $ Right $ (if wasCutShort then checkEverything details else details) { _buildID = BuildID (n + 1) }
           else generate writer style root stuff newTime
+
+
+
+-- @LAMDERA UNFINISHED BUILDS
+--
+-- A build writes the artifacts of each module as it compiles, and the Details (d.dat) at
+-- the end. When it is cut short in between (Ctrl-C, out of memory), the next build starts
+-- from the old Details with some new artifacts. A module that changed then compiles to the
+-- interface that is already there, which looked like nothing had changed, and the modules
+-- that import it were left as they were: compiled against the old interface, or half
+-- written.
+--
+-- So there is a file while a build is writing, and when a build finds one it takes every
+-- module as compiled before anything else, so each is checked against what it uses (STILL
+-- CURRENT in Build). What a module uses is removed before anything else of it is written, and
+-- written last, so a module that was being written is not taken for a finished one.
+--
+-- With `lamdera live --memory` nothing is written, and everything kept is dropped instead:
+-- what is on disk is still whole.
+
+
+{-| Before the first artifact is written. `write` ends it. -}
+begin :: R.Stuff -> IO ()
+begin stuff =
+  do  maybeMemory <- MemoryCache.forStuff stuff
+      case maybeMemory of
+        Just memory | MemoryCache.backing memory == MemoryCache.InMemory ->
+          MemoryCache.setBuilding memory True
+
+        _ ->
+          do  Dir.createDirectoryIfMissing True (takeDirectory (R.unfinished stuff))
+              writeFile (R.unfinished stuff) ""
+
+
+end :: R.Stuff -> IO ()
+end stuff =
+  do  exists <- File.exists (R.unfinished stuff)
+      if exists then Dir.removeFile (R.unfinished stuff) else return ()
+
+
+{-| Every _lastChange is at least firstBuild, so with a _lastCompile of zero no module is
+taken as compiled since its imports changed.
+-}
+checkEverything :: Details -> Details
+checkEverything details =
+  details { _locals = Map.map (\local -> local { _lastCompile = zero }) (_locals details) }
 
 
 
@@ -223,12 +281,17 @@ loadInMemory memory writer style root stuff =
   do  newTime <- File.getTime (R.elm_json root)
       kept <- fromMemory memory
       onDisk <- MemoryCache.detailsStillOnDisk memory stuff
+      wasCutShort <- -- see UNFINISHED BUILDS
+        if MemoryCache.backing memory == MemoryCache.InMemory
+          then MemoryCache.isBuilding memory
+          else File.exists (R.unfinished stuff)
       case kept of
-        Just details@(Details oldTime _ (BuildID n) _ _ _) | oldTime == newTime && onDisk ->
+        Just details@(Details oldTime _ (BuildID n) _ _ _) | oldTime == newTime && onDisk && not wasCutShort ->
           return (Right details { _buildID = BuildID (n + 1) })
 
         _ ->
           do  MemoryCache.reset memory
+              MemoryCache.setBuilding memory False
               result <- loadFromDisk writer style root stuff
               case result of
                 Left _ ->
@@ -269,14 +332,17 @@ write writer stuff details =
   do  maybeMemory <- MemoryCache.forStuff stuff
       case maybeMemory of
         Just memory | MemoryCache.backing memory == MemoryCache.InMemory ->
-          MemoryCache.setDetails memory (toDyn details)
+          do  MemoryCache.setDetails memory (toDyn details)
+              MemoryCache.setBuilding memory False
 
         Just memory ->
           do  File.writeBytes writer (R.details stuff) eDetails details
+              end stuff
               MemoryCache.wroteDetails memory stuff (toDyn details)
 
         Nothing ->
-          File.writeBytes writer (R.details stuff) eDetails details
+          do  File.writeBytes writer (R.details stuff) eDetails details
+              end stuff
 
 
 
@@ -502,7 +568,7 @@ verifyDependencies writer env@(Env key stuff cache _ _ _) time outline solution 
             objs = Map.foldr addObjects Opt.empty artifacts
             ifaces = Map.foldrWithKey (addInterfaces directDeps) Map.empty artifacts
             foreigns = Map.map (OneOrMore.destruct Foreign) $ Map.foldrWithKey gatherForeigns Map.empty $ Map.intersection artifacts directDeps
-            details = Details time outline zero Map.empty foreigns (ArtifactsFresh ifaces objs)
+            details = Details time outline firstBuild Map.empty foreigns (ArtifactsFresh ifaces objs)
           in
           do  File.writeBytes_ writer (R.objects    stuff) Opt.eGlobalGraph objs
               File.writeBytes_ writer (R.interfaces stuff) (E.dict32 ModuleName.eCanonical I.eDependencyInterface) ifaces
@@ -881,7 +947,7 @@ compile pkg mvar name status =
               return Nothing
 
             Just results ->
-              do  result <- Compile.compile Nothing (Mode.Package pkg) (Map.mapMaybe getInterface results) name modul -- @LAMDERA maybePath
+              do  result <- Compile.compile Uses.unwatched Nothing (Mode.Package pkg) (Map.mapMaybe getInterface results) name modul -- @LAMDERA maybePath
                   case result of
                     Left _ ->
                       return Nothing
@@ -1164,8 +1230,8 @@ dBuildID =
 
 
 eLocal :: Local -> E.Builder
-eLocal (Local p t d m i j) =
-  E.chars64 p <> File.eTime t <> E.list32 Module.eName d <> E.bool m <> eBuildID i <> eBuildID j
+eLocal (Local p t d m i j u) =
+  E.chars64 p <> File.eTime t <> E.list32 Module.eName d <> E.bool m <> eBuildID i <> eBuildID j <> E.list32 Module.eName u
 
 
 dLocal :: D.Decoder Local
@@ -1176,7 +1242,8 @@ dLocal =
       m <- D.bool
       i <- dBuildID
       j <- dBuildID
-      return (Local p t d m i j)
+      u <- D.list32 Module.dName
+      return (Local p t d m i j u)
 
 
 eForeign :: Foreign -> E.Builder

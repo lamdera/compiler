@@ -130,7 +130,7 @@ suite =
           expect (BS.isInfixOf "leaf-v2" js)
 
           edit "src/Leaf.elm" (<> "\n\nleafExtra : Int\nleafExtra =\n    1\n")
-          _ <- step "an interface change to a leaf recompiles its importer, whose interface stays" ["Leaf", "Middle", "Lamdera.Live"]
+          _ <- step "a new value in a leaf recompiles only the leaf, its importer does not use it" ["Leaf", "Lamdera.Live"]
 
           -- Same type, so the same interface and Middle is not recompiled, but leafJoin now
           -- takes one argument: Middle's direct call to it must change in the JS. In memory

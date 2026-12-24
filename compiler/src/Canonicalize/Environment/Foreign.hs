@@ -33,6 +33,7 @@ import Canonicalize.Environment (Type(..), UnionInfo(..), AliasInfo(..), UnionCt
 import qualified Elm.Interface as I
 import qualified Elm.ModuleName as ModuleName
 import qualified Elm.Package as Pkg
+import qualified Elm.Uses as Uses -- @LAMDERA
 import qualified Nitpick.Utils as Nit
 import qualified Reporting.Annotation as A
 import qualified Reporting.Error.Canonicalize as E
@@ -46,9 +47,45 @@ newtype Result a =
   Result (forall r. (a -> r) -> (OOM.OneOrMore E.Error -> r) -> r)
 
 
-initialize :: ModuleName.Canonical -> Map.Map Module.Name I.Interface -> [Src.Import] -> Result Env.Env
-initialize home ifaces imports =
-  toEnv home . List.foldl' merge empty <$> traverse (init ifaces) (toSafeImports home imports) -- @LAMDERA was List.foldr merge empty
+initialize :: Uses.Watch -> ModuleName.Canonical -> Map.Map Module.Name I.Interface -> [Src.Import] -> Result Env.Env
+initialize watch home ifaces imports0 =
+    toEnv home . List.foldl' merge empty <$> traverse (init watch isShared ifaces) imports -- @LAMDERA was List.foldr merge empty
+  where
+    imports = toSafeImports home imports0
+
+    -- @LAMDERA prefixes that more than one import uses, see USES
+    isShared prefix = Map.findWithDefault 0 prefix prefixes > (1 :: Int)
+    prefixes = Map.fromListWith (+) (map (\(Src.Import (A.At _ name) maybeAlias _) -> (determinePrefix name maybeAlias, 1)) imports)
+
+
+
+-- @LAMDERA USES
+--
+-- What this module looks at in the modules it imports is noted (Elm.Uses), to know when
+-- it has to compile again. The environment has a node for everything an import exposes,
+-- so the notes are on what is inside the nodes, which is only evaluated for the names the
+-- module mentions.
+--
+-- A name that is mentioned but not there is an error, and a new name makes no difference,
+-- unless it can be mistaken for another one: when the import exposes everything, or when
+-- its prefix is also the prefix of another import. Then all the names are noted. The names
+-- in an exposing list have to be there whether they are mentioned or not.
+
+
+noteImport :: Uses.Watch -> Bool -> ModuleName.Canonical -> Src.Exposing -> a -> a
+noteImport watch sharedPrefix home exposing a =
+  case exposing of
+    Src.Open        -> Uses.names watch home a
+    Src.Explicit es -> (if sharedPrefix then Uses.names watch home else id) (List.foldr noteExposed a es)
+  where
+    noteExposed exposed rest =
+      case exposed of
+        Src.Lower (A.At _ n) -> Uses.value watch home n rest
+        Src.Operator _ _     -> rest -- only in packages
+        Src.Upper (A.At _ n) privacy ->
+          case privacy of
+            Src.Public _ -> Uses.typeDecl watch home n rest
+            Src.Private  -> Uses.typeHead watch home n rest
 
 
 
@@ -153,15 +190,15 @@ isNormal (Src.Import (A.At _ name) maybeAlias _) =
 -- INITIALIZE IMPORTS
 
 
-init :: Map.Map Module.Name I.Interface -> Src.Import -> Result State -- @LAMDERA (was Result (Bool, State), whether it exposes names, for mergeInOrder; see EXPLICITLY EXPOSED TYPES)
-init ifaces (Src.Import (A.At _ name) maybeAlias exposing) =
+init :: Uses.Watch -> (Module.Prefix -> Bool) -> Map.Map Module.Name I.Interface -> Src.Import -> Result State -- @LAMDERA (was Result (Bool, State), whether it exposes names, for mergeInOrder; see EXPLICITLY EXPOSED TYPES)
+init watch isShared ifaces (Src.Import (A.At _ name) maybeAlias exposing) =
   let
     (I.Interface pkg values types binops) = $(Map.require 'init) name ifaces Module.toChars
     !prefix = determinePrefix name maybeAlias
-    !home   = ModuleName.Canonical pkg name
-    !nodes  = Map.mapMaybeWithKey (toTypeAndCtors home) types
+    !home   = noteImport watch (isShared prefix) (ModuleName.Canonical pkg name) exposing (ModuleName.Canonical pkg name)
+    !nodes  = Map.mapMaybeWithKey (toTypeAndCtors watch home) types
 
-    !vs = Map.map (toForeignValue home) values
+    !vs = Map.mapWithKey (toForeignValue watch home) values
     !ts = Map.map toTypeInfo nodes
     !cs = Map.foldr (Map.union . getCtors) Map.empty nodes
     !bs = Map.map (toBinop home) binops
@@ -189,9 +226,9 @@ determinePrefix home maybeAlias =
     Nothing     -> Module.toPrefix home
 
 
-toForeignValue :: ModuleName.Canonical -> I.Annotation -> Env.ForeignValue
-toForeignValue home anno =
-  Env.ForeignValue home anno
+toForeignValue :: Uses.Watch -> ModuleName.Canonical -> N.Name -> I.Annotation -> Env.ForeignValue
+toForeignValue watch home name anno =
+  Env.ForeignValue home (Uses.value watch home name (Uses.annotation watch anno))
 
 
 toTypeInfo :: TypeAndCtors -> Type UnionInfo AliasInfo
@@ -305,17 +342,17 @@ data TypeAndCtors
   | AliasAndCtors ModuleName.Canonical Env.AliasInfo (Maybe  (N.Name, Type UnionCtor AliasCtor))
 
 
-toTypeAndCtors :: ModuleName.Canonical -> T.Name -> I.TypeDecl -> Maybe TypeAndCtors
-toTypeAndCtors home name decl =
+toTypeAndCtors :: Uses.Watch -> ModuleName.Canonical -> T.Name -> I.TypeDecl -> Maybe TypeAndCtors
+toTypeAndCtors watch home name decl =
   case decl of
-    I.UnionOpen    u -> Just $ toUnionAndCtors home name u
+    I.UnionOpen    u -> Just $ toUnionAndCtors watch home name u
     I.UnionClosed  u -> Just $ toUnionWithoutCtors u
     I.UnionPrivate _ -> Nothing
-    I.AliasPublic  a -> Just $ toAliasAndCtors home name a
+    I.AliasPublic  a -> Just $ toAliasAndCtors watch home name a
     I.AliasPrivate _ -> Nothing
   where
     toUnionWithoutCtors (I.Union m xs _) =
-      UnionAndCtors home (Env.UnionInfo m (toArity xs)) Map.empty
+      UnionAndCtors home (Uses.typeHead watch home name (Env.UnionInfo m (toArity xs))) Map.empty
 
 
 getCtors :: TypeAndCtors -> Map.Map N.Name (Type UnionCtor AliasCtor)
@@ -330,9 +367,9 @@ getCtors typeAndCtors =
 -- TO ALIAS AND CTORS
 
 
-toAliasAndCtors :: ModuleName.Canonical -> T.Name -> I.Alias -> TypeAndCtors
-toAliasAndCtors home name (I.Alias mask vars aliased@(I.Aliased tipe)) =
-  AliasAndCtors home (Env.AliasInfo mask (toArity vars) aliased) $
+toAliasAndCtors :: Uses.Watch -> ModuleName.Canonical -> T.Name -> I.Alias -> TypeAndCtors
+toAliasAndCtors watch home name (I.Alias mask vars aliased@(I.Aliased tipe)) =
+  AliasAndCtors home (Uses.typeHead watch home name (Env.AliasInfo mask (toArity vars) (Uses.aliased watch home name aliased))) $
     case tipe of
       I.TLambda _ _ _    -> Nothing
       I.TVar _           -> Nothing
@@ -352,7 +389,7 @@ toAliasAndCtors home name (I.Alias mask vars aliased@(I.Aliased tipe)) =
         anno            = I.Forall vars $ List.snoc1 (I.TLambda t) ts result
       in
       ( T.nameToName name
-      , Env.Alias home (Env.Record anno (n:ns))
+      , Env.Alias home (Uses.typeDecl watch home name (Env.Record (Uses.annotation watch anno) (n:ns)))
       )
 
     emptyCtor =
@@ -360,7 +397,7 @@ toAliasAndCtors home name (I.Alias mask vars aliased@(I.Aliased tipe)) =
         result = I.TAlias home name mask (T.imap I.TVar vars) aliased
       in
       ( T.nameToName name
-      , Env.Alias home (Env.Record (I.Forall vars result) [])
+      , Env.Alias home (Uses.typeDecl watch home name (Env.Record (Uses.annotation watch (I.Forall vars result)) []))
       )
 
 
@@ -373,20 +410,23 @@ toArity vars =
 -- TO UNION AND CTORS
 
 
-toUnionAndCtors :: ModuleName.Canonical -> T.Name -> I.Union -> TypeAndCtors
-toUnionAndCtors h n (I.Union mask vars variants) =
-  UnionAndCtors h (Env.UnionInfo mask (toArity vars)) $
+toUnionAndCtors :: Uses.Watch -> ModuleName.Canonical -> T.Name -> I.Union -> TypeAndCtors
+toUnionAndCtors watch h n (I.Union mask vars variants) =
+  UnionAndCtors h (Uses.typeHead watch h n (Env.UnionInfo mask (toArity vars))) $
     let
       result = I.TType h n mask (T.imap I.TVar vars)
+      union  = Env.Union h . Uses.typeDecl watch h n -- @LAMDERA
+      seen   = Uses.tipe watch -- @LAMDERA
     in
     case variants of
       I.Variants table ->
         let
           ptype = Can.PType h n mask vars (vNits table)
         in
-        Tag.toDict table $ \tag (I.Variant name args) ->
+        Tag.toDict table $ \tag (I.Variant name args0) ->
+          let args = map seen args0 in
           ( name
-          , Env.Union h $ Env.Variant (toAnno vars args result) ptype tag (List.length args) args
+          , union $ Env.Variant (toAnno vars args result) ptype tag (List.length args) args
           )
 
       I.Enum table ->
@@ -396,23 +436,27 @@ toUnionAndCtors h n (I.Union mask vars variants) =
         in
         Tag.toDict table $ \tag name ->
           ( name
-          , Env.Union h $ Env.Enum anno ptype tag
+          , union $ Env.Enum anno ptype tag
           )
 
-      I.Vector name a b cs ->
+      I.Vector name a0 b0 cs0 ->
         let
+          a     = seen a0
+          b     = seen b0
+          cs    = map seen cs0
           len   = 2 + List.length cs
           anno  = I.Forall vars (I.TLambda a b (cs ++ [result]))
           ptype = Can.PType h n mask vars (Nit.vector len name)
-          node  = Env.Union h (Env.Vector anno ptype len a b cs)
+          node  = union (Env.Vector anno ptype len a b cs)
         in
         Map.singleton name node
 
-      I.Box name arg ->
+      I.Box name arg0 ->
         let
+          arg   = seen arg0
           anno  = I.Forall vars (I.TLambda arg result [])
           ptype = Can.PType h n mask vars (Nit.box name)
-          node  = Env.Union h (Env.Box anno ptype arg)
+          node  = union (Env.Box anno ptype arg)
         in
         Map.singleton name node
 
@@ -420,7 +464,7 @@ toUnionAndCtors h n (I.Union mask vars variants) =
         let
           anno  = I.Forall vars result
           ptype = Can.PType h n mask vars (Nit.void name)
-          node  = Env.Union h (Env.Void anno ptype)
+          node  = union (Env.Void anno ptype)
         in
         Map.singleton name node
 

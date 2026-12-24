@@ -21,6 +21,7 @@ import qualified Elm.Package as Pkg
 import qualified Parse.Module as Parse
 import qualified AST.Prim.Mode as Mode
 import qualified AST.Typed as Tpd
+import qualified Elm.Uses as Uses
 import qualified Elm.Interface as I
 import qualified Graph
 import Reporting.Annotation
@@ -59,7 +60,7 @@ loadSingleArtifacts path = do
   result <- Parse.fromByteString Mode.Application source
   case result of
     Right modul -> do
-      compiled <- Compile.compile Nothing Mode.Application ifaces (Src.getName (Src._header modul)) modul
+      compiled <- Compile.compile Uses.unwatched Nothing Mode.Application ifaces (Src.getName (Src._header modul)) modul
       case compiled of
         Right artifacts ->
           pure artifacts

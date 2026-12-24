@@ -166,9 +166,7 @@ suite = tests
             Lamdera.unsetEnv "LDEBUG"
             Lamdera.Compile.makeDev project ["src/Main.elm"]
 
-          elmiM <- io $ Test.ElmiTypeTable.findFile (project </> "elm-stuff") "Wrapped.elmi"
-          elmi <- maybe (crash "Wrapped.elmi was not written") pure elmiM
-          ifaceM <- io $ File.readBytes I.dInterface elmi
+          ifaceM <- io $ Test.ElmiTypeTable.loadInterface project "Wrapped"
           iface <- maybe (crash "Wrapped.elmi could not be read back") pure ifaceM
 
           let htmlUses name =

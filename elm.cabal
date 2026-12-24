@@ -216,6 +216,7 @@ Executable lamdera
         Reporting.Exit
         Reporting.Exit.Help
         Reporting.Task
+        ProjectInterfaces
         Root
 
         -- Elm things
@@ -229,6 +230,7 @@ Executable lamdera
         Elm.Docs
         Elm.Float
         Elm.Interface
+        Elm.Uses
         Elm.Kernel
         Elm.Licenses
         Elm.Magnitude
@@ -458,6 +460,7 @@ Executable lamdera
         Test.ElmiTypeTable
         Test.CompilePerf
         Test.LiveMemory
+        Test.Recompile
         Test.HotPatch
         Test.LiveStylesheets
         Test.Cores
