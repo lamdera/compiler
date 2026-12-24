@@ -1,9 +1,7 @@
+# Binaries for this platform are built locally now, not on GitHub (Actions credits).
+# Run by hand from the Actions tab if needed.
 on:
-  push:
-    branches:
-      - distribute
-      - linux
-      - linux-arm64
+  workflow_dispatch:
 
 name: Build Linux arm64
 jobs:

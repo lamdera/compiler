@@ -5,6 +5,12 @@ on:
   pull_request:
 
 name: Test
+
+# A newer push to the same PR or branch supersedes the running test.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Run tests

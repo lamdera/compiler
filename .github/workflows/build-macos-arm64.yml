@@ -1,9 +1,7 @@
+# Binaries for this platform are built locally now, not on GitHub (Actions credits).
+# Run by hand from the Actions tab if needed.
 on:
-  push:
-    branches:
-      - distribute
-      - macos
-      - macos-arm64
+  workflow_dispatch:
 
 name: Build MacOS arm64
 jobs:
