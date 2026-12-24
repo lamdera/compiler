@@ -134,6 +134,12 @@ data Use
   -- then a new field is a change too. (When fields nobody uses are removed until only the
   -- ones in use are left, it stays a list of fields: it compiled when there were others, so
   -- it does not need the whole.)
+  --
+  -- In a record of an alias with type variables, fields the module does not read can be here
+  -- too: Type.Closed.onlyUsed goes through them until it finds one that mentions the variable.
+  -- If there is one, it is noted, and the answer is the same for as long as that field is. If
+  -- there is none, every field was looked at. The ones it passes on the way depend on how the
+  -- Map is balanced, so they can be others than in a build from scratch.
   | Field T.Name N.Name
 
   deriving (Eq, Ord)

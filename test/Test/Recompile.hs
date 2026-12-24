@@ -167,6 +167,27 @@ suite =
             , ("Whole", "body = texts.body", "text = texts.text")
             ]
 
+          -- RECORDS WITH A TYPE VARIABLE
+          --
+          -- Sender reads `send`, the only field with the variable at first, so all the others
+          -- were looked at to find that out (Type.Closed.onlyUsed)
+
+          step "a new field with the type variable, when there was none but the one that is read"
+            [ ("Letters", "footer : String", "footer : String\n    , copies : List msg")
+            , ("Letters", "footer = \"footer\"", "footer = \"footer\"\n    , copies = []")
+            ]
+            ["Letters", "Sender"]
+
+          step "a new field without it, when there is another one with it"
+            [ ("Letters", "footer : String", "footer : String\n    , title : String")
+            , ("Letters", "footer = \"footer\"", "footer = \"footer\"\n    , title = \"title\"")
+            ]
+            ["Letters"]
+
+          step "the other field with the type variable does not have it any more"
+            [("Letters", "copies : List msg", "copies : List Int")]
+            ["Letters", "Sender"]
+
           -- TYPES
 
           step "a new constructor: the modules that use one, not the one that only names the type"
@@ -324,6 +345,8 @@ sources =
   , ("Page", pageModule)
   , ("Other", otherModule)
   , ("Whole", wholeModule)
+  , ("Letters", lettersModule)
+  , ("Sender", senderModule)
   , ("Kinds", kindsModule)
   , ("Patterns", patternsModule)
   , ("Wildcard", wildcardModule)
@@ -349,6 +372,7 @@ import Page
 import Patterns
 import Prefix
 import Qualified
+import Sender
 import Signature
 import Texts
 import Whole
@@ -363,6 +387,7 @@ main =
             , Patterns.toText (Signature.same Kinds.first)
             , Wildcard.toText Kinds.first
             , Signature.size 1
+            , Signature.size Sender.count
             , Open.text
             , Qualified.text
             , Prefix.text
@@ -452,6 +477,40 @@ copy texts =
     , body = texts.body
     , greet = texts.greet
     }
+|]
+
+
+lettersModule :: T.Text
+lettersModule = [text|
+module Letters exposing (Letters, english)
+
+
+type alias Letters msg =
+    { header : String
+    , footer : String
+    , send : List msg
+    }
+
+
+english : Letters msg
+english =
+    { header = "header"
+    , footer = "footer"
+    , send = []
+    }
+|]
+
+
+senderModule :: T.Text
+senderModule = [text|
+module Sender exposing (count)
+
+import Letters
+
+
+count : Int
+count =
+    List.length Letters.english.send
 |]
 
 
