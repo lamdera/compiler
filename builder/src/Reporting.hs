@@ -19,6 +19,7 @@ module Reporting
   --
   , BKey
   , BMsg(..)
+  , BResult -- @LAMDERA exposed
   , trackBuild
   --
   , reportGenerate
@@ -215,10 +216,10 @@ trackDetails style callback =
     Terminal mvar ->
       do  chan <- newChan
 
-          _ <- forkIO $
-            do  takeMVar mvar
-                detailsLoop chan (DState 0 0 0 0 0 0 0)
-                putMVar mvar ()
+          -- @LAMDERA withMVar gives it back when printing fails (a closed pipe, a full disk):
+          -- whoever waits for it next would wait forever
+          _ <- forkIO $ withMVar mvar $ \_ ->
+            detailsLoop chan (DState 0 0 0 0 0 0 0)
 
           answer <- callback (Key (writeChan chan . Just))
           writeChan chan Nothing
@@ -359,11 +360,10 @@ trackBuild style callback =
     Terminal mvar ->
       do  chan <- newChan
 
-          _ <- forkIO $
-            do  takeMVar mvar
-                Lamdera.debug "Compiling ..."
+          -- @LAMDERA withMVar, see trackDetails
+          _ <- forkIO $ withMVar mvar $ \_ ->
+            do  Lamdera.debug "Compiling ..."
                 buildLoop chan 0
-                putMVar mvar ()
 
           result <- callback (Key (writeChan chan . Left))
           writeChan chan (Right result)
