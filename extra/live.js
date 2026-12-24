@@ -105,6 +105,11 @@ const ws = window.location.href === "about:srcdoc" ? null : Sockette.default(((w
   }
 })
 
+// Chrome keeps the page a tab showed before for the back button, frozen and with its socket open.
+// It must not stay the leader: the backend would be frozen with it.
+window.addEventListener("pagehide", e => { if (e.persisted && ws !== null) { ws.close() } })
+window.addEventListener("pageshow", e => { if (e.persisted) { document.location.reload() } })
+
 const flushOutbound = function() {
   if (connected) {
     while(bufferOutbound.length > 0) {
