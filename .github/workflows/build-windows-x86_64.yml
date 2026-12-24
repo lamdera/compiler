@@ -1,8 +1,9 @@
+# The only binary built on GitHub: there is no local Windows build.
 on:
   push:
     branches:
       - distribute
-      - windows
+  workflow_dispatch:
 
 name: Build Windows x86_64
 jobs:
