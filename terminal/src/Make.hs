@@ -74,7 +74,7 @@ run paths flags@(Flags _ _ _ report _ noWire optimizeLegible esm) =
   do  style <- getStyle report
       maybeRoot <- R.findRoot
       Lamdera.onlyWhen noWire Lamdera.disableWire
-      Lamdera.onlyWhen optimizeLegible Lamdera.enableLongNames
+      Lamdera.setLongNames optimizeLegible -- this build's own setting, not the last one's
       Lamdera.onlyWhen esm Lamdera.enableEsm
       Reporting.attemptWithStyle style Exit.makeToReport $
         case maybeRoot of
@@ -349,7 +349,7 @@ run_cleanup cleanup paths flags@(Flags _ _ _ report _ noWire optimizeLegible esm
   do  style <- getStyle report
       maybeRoot <- R.findRoot
       Lamdera.onlyWhen noWire Lamdera.disableWire
-      Lamdera.onlyWhen optimizeLegible Lamdera.enableLongNames
+      Lamdera.setLongNames optimizeLegible -- this build's own setting, not the last one's
       Lamdera.onlyWhen esm Lamdera.enableEsm
       Reporting.attemptWithStyle_cleanup cleanup style Exit.makeToReport $
         case maybeRoot of
