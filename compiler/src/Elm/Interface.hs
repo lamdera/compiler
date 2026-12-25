@@ -32,8 +32,7 @@ import Data.Bits (xor) -- @LAMDERA
 import qualified Data.List as List -- @LAMDERA
 import qualified AST.Prim.Module as Module -- @LAMDERA
 import qualified String as S -- @LAMDERA
-import System.IO.Unsafe (unsafePerformIO) -- @LAMDERA
-import System.Mem.StableName (StableName, makeStableName, hashStableName) -- @LAMDERA
+import GHC.Exts (isTrue#, reallyUnsafePtrEquality#) -- @LAMDERA
 import qualified Data.Map.Strict as Map
 import qualified Data.Map.Merge.Strict as Map
 import qualified Data.Map.Utils as Map
@@ -510,7 +509,7 @@ data TableBuilder =
     { _tb_ids   :: !(IntMap.IntMap [(Key, Int)]) -- @LAMDERA by hashKey, see node
     , _tb_size  :: !Int
     , _tb_nodes :: [Key] -- newest first
-    , _tb_seen  :: !(IntMap.IntMap [(StableName Can.Type, Int)]) -- see internBody
+    , _tb_seen  :: !(IntMap.IntMap [(Can.Type, Int)]) -- see internBody
     }
 
 
@@ -584,8 +583,8 @@ intern tipe =
     Can.TAlias h n xs aliasType ->
       do  xs_ <- mapM (\(x,t) -> (,) x <$> intern t) xs
           case aliasType of
-            Can.Holey  t -> node . KAlias h n xs_ False =<< internBody t
-            Can.Filled t -> node . KAlias h n xs_ True  =<< internBody t
+            Can.Holey  t -> node . KAlias h n xs_ False =<< internBody (hashKey (KAlias h n xs_ False 0)) t
+            Can.Filled t -> node . KAlias h n xs_ True  =<< internBody (hashKey (KAlias h n xs_ True 0)) t
 
     Can.TType h n xs ->
       do  xs_ <- mapM intern xs
@@ -602,28 +601,37 @@ work was the size of the types written out in full, not of what is in the table.
 Interning the same object again can only give the index it gave the first time (every
 node in it is in the table by then), so remember it by identity and skip the walk. The
 table and its order are exactly what walking would give.
+
+The hash is the one of the alias and its arguments, so the bodies to compare with are the
+ones this alias had before. (Not a StableName: modules are written by several threads at
+once, and GHC's makeStableName reads its table without the lock, so it crashes now and
+then when another thread makes the table larger at that moment.)
 -}
-internBody :: Can.Type -> Interning Int
-internBody tipe =
-  do  let name = stableNameOf tipe
-          hash = hashStableName name
-      seen <- State.gets _tb_seen
-      case lookup name (IntMap.findWithDefault [] hash seen) of
+internBody :: Int -> Can.Type -> Interning Int
+internBody hash !tipe =
+  do  seen <- State.gets _tb_seen
+      case lookupObject tipe (IntMap.findWithDefault [] hash seen) of
         Just i ->
           return i
 
         Nothing ->
           do  i <- intern tipe
-              State.modify' $ \tb -> tb { _tb_seen = IntMap.insertWith (++) hash [(name, i)] (_tb_seen tb) }
+              State.modify' $ \tb -> tb { _tb_seen = IntMap.insertWith (++) hash [(tipe, i)] (_tb_seen tb) }
               return i
 
 
--- @LAMDERA makeStableName of an evaluated value is the same every time it is asked for,
--- so this is safe to use from pure code.
-{-# NOINLINE stableNameOf #-}
-stableNameOf :: Can.Type -> StableName Can.Type
-stableNameOf tipe =
-  tipe `seq` unsafePerformIO (makeStableName tipe)
+-- @LAMDERA What was kept for this very object in memory. An equal object somewhere else is
+-- not found, which only costs the walk.
+lookupObject :: Can.Type -> [(Can.Type, a)] -> Maybe a
+lookupObject !tipe entries =
+  case entries of
+    [] ->
+      Nothing
+
+    (!other, a) : rest ->
+      if isTrue# (reallyUnsafePtrEquality# tipe other)
+        then Just a
+        else lookupObject tipe rest
 
 
 -- @LAMDERA The table is a hash table (hashKey, then == within a bucket) rather than a
@@ -768,7 +776,7 @@ data Sharing =
     { _sh_ids   :: !(Map.Map Key Int)
     , _sh_types :: !(IntMap.IntMap Can.Type)
     , _sh_size  :: !Int
-    , _sh_seen  :: !(IntMap.IntMap [(StableName Can.Type, (Int, Can.Type))]) -- see shareBody
+    , _sh_seen  :: !(IntMap.IntMap [(Can.Type, (Int, Can.Type))]) -- see shareBody
     }
 
 
@@ -868,11 +876,11 @@ shareNode tipe =
           let !args = forceList (map (\(SharedArg x _ tt) -> (x, tt)) xs_)
           case aliasType of
             Can.Holey t ->
-              do  (it, !tt) <- shareBody t
+              do  (it, !tt) <- shareBody (hashKey (KAlias h n keyArgs False 0)) t
                   sharedNode (KAlias h n keyArgs False it) (Can.TAlias h n args (Can.Holey tt))
 
             Can.Filled t ->
-              do  (it, !tt) <- shareBody t
+              do  (it, !tt) <- shareBody (hashKey (KAlias h n keyArgs True 0)) t
                   sharedNode (KAlias h n keyArgs True it) (Can.TAlias h n args (Can.Filled tt))
 
     Can.TType h n xs ->
@@ -886,18 +894,16 @@ shareNode tipe =
 table: the same body object turns up in many annotations, and sharing it again can only
 give the same node.
 -}
-shareBody :: Can.Type -> Sharer (Int, Can.Type)
-shareBody tipe =
-  do  let name = stableNameOf tipe
-          hash = hashStableName name
-      seen <- State.gets _sh_seen
-      case lookup name (IntMap.findWithDefault [] hash seen) of
+shareBody :: Int -> Can.Type -> Sharer (Int, Can.Type)
+shareBody hash !tipe =
+  do  seen <- State.gets _sh_seen
+      case lookupObject tipe (IntMap.findWithDefault [] hash seen) of
         Just done ->
           return done
 
         Nothing ->
           do  done <- shareNode tipe
-              State.modify' $ \sh -> sh { _sh_seen = IntMap.insertWith (++) hash [(name, done)] (_sh_seen sh) }
+              State.modify' $ \sh -> sh { _sh_seen = IntMap.insertWith (++) hash [(tipe, done)] (_sh_seen sh) }
               return done
 
 
