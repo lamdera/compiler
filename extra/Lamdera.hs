@@ -44,6 +44,7 @@ module Lamdera
   , isWireEnabled_
   , useLongNames_
   , enableLongNames
+  , setLongNames
   , useLongNames
   , useEsm_
   , enableEsm
@@ -466,6 +467,14 @@ enableLongNames :: IO ()
 enableLongNames = do
   debug $ "🗜️ enableLongNames"
   modifyMVar_ useLongNames_ (\_ -> pure True)
+
+-- Long names for this build only: the setting is process wide, and `lamdera check` builds
+-- the backend legible and then the frontend in the same process. Turning it on and never
+-- off gave every production frontend long field names, from 2024-04 (071e43e8) on.
+setLongNames :: Bool -> IO ()
+setLongNames enabled = do
+  debug $ "🗜️ setLongNames " <> show enabled
+  modifyMVar_ useLongNames_ (\_ -> pure enabled)
 
 {-# NOINLINE useEsm_ #-}
 useEsm_ :: MVar Bool

@@ -67,6 +67,39 @@ suite =
 
         Nothing ->
           crash "JS output could not be read."
+    , scope "a legible build does not leave long names on for the next build in the process" $ do
+      -- `lamdera check` builds LBR with --optimize-legible and then LFR without it, in one
+      -- process. Long names used to be turned on and never off, so every production
+      -- frontend kept its full field names (2024-04 to 2026-12): about 16% more JS.
+      io $ Temp.withSystemTempDirectory "lamdera-long-names" $ \dir -> do
+        project <- Lamdera.Relative.requireDir "test/generated-javascript"
+        Dir.copyFile (project </> "elm.json") (dir </> "elm.json")
+        Dir.createDirectoryIfMissing True (dir </> "src")
+        writeUtf8 (dir </> "src/Main.elm") longNamesMain
+        seedElmHome dir (dir </> "elm-home")
+        let build legible output =
+              Test.Helpers.withElmHome (dir </> "elm-home") $
+                Ext.Common.withProjectRoot dir $
+                  Make.run ["src/Main.elm"] $
+                    Make.Flags
+                      { _debug = False
+                      , _optimize = True
+                      , _output = Just (Make.JS output)
+                      , _report = Nothing
+                      , _docs = Nothing
+                      , _noWire = True
+                      , _optimizeLegible = legible
+                      , _esm = False
+                      }
+        build True "legible.js"
+        build False "short.js"
+        Just legible <- readUtf8Text (dir </> "legible.js")
+        Just short <- readUtf8Text (dir </> "short.js")
+        when (not ("rememberedFieldName" `T.isInfixOf` legible)) $
+          ioError $ userError "--optimize-legible must keep the field name"
+        when ("rememberedFieldName" `T.isInfixOf` short) $
+          ioError $ userError "--optimize after --optimize-legible in the same process kept the long field name"
+      ok
     , scope "direct function calls (lamdera/compiler PR #41)" $ do
       project <- io $ Lamdera.Relative.requireDir "test/direct-fn-calls"
       let
@@ -828,3 +861,25 @@ main =
         , subscriptions = \_ -> Sub.none
         }
 |]
+
+
+longNamesMain :: T.Text
+longNamesMain =
+  [text|
+    module Main exposing (main)
+
+    import Html
+
+
+    type alias Model =
+        { rememberedFieldName : String }
+
+
+    model : Model
+    model =
+        { rememberedFieldName = "kept" }
+
+
+    main =
+        Html.text model.rememberedFieldName
+  |]
