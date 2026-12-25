@@ -649,10 +649,9 @@ jsBuildsSince store from =
 
 
 {-| Write what was compiled in memory to the project's elm-stuff: every dirty .elmo, then
-every dirty .elmi, then d.dat (with the given writer for it). Stopped part way, the old
-d.dat makes the next disk build recheck every module that changed, and no .elmi is ever
-newer than the .elmo files compiled against it. Returns the number of .elmo and .elmi
-files written.
+every dirty .elmi, then d.dat (with the given writer for it). Stopped part way, it is an
+unfinished build for the next one (UNFINISHED BUILDS in Elm.Details), and so it stays when
+another process had left one. Returns the number of .elmo and .elmi files written.
 -}
 flush :: Store -> File.Writer t -> R.Stuff -> (Dynamic -> IO ()) -> IO (Int, Int)
 flush store writer stuff writeDetails =
@@ -661,10 +660,14 @@ flush store writer stuff writeDetails =
       let kept f names = [ (name, keptValue a) | name <- Set.toList names, Just a <- [f =<< Map.lookup name modules] ]
           elmos = kept _objects objects
           elmis = kept _iface ifaces
+          nothing = null elmos && null elmis
+      alreadyUnfinished <- Dir.doesFileExist (R.unfinished stuff)
+      if nothing then return () else writeFile (R.unfinished stuff) ""
       forM_ elmos $ \(name, o) -> File.writeBytes writer (R.elmo stuff name) Opt.eLocalGraph o
       forM_ elmis $ \(name, i) -> File.writeBytes writer (R.elmi stuff name) I.eInterface i
       maybeDetails <- readIORef (_details store)
       forM_ maybeDetails $ \d -> if details then writeDetails d else return ()
+      if nothing || alreadyUnfinished then return () else Dir.removeFile (R.unfinished stuff)
       return (length elmos, length elmis)
 
 
