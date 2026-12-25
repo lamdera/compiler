@@ -364,6 +364,7 @@ Executable lamdera
         Lamdera.CLI.Domains
         Lamdera.CLI.Logs
         Lamdera.CLI.LiveServe
+        Lamdera.CLI.Timeline
         Lamdera.CLI.Events
         Lamdera.CLI.Keys
         Lamdera.CLI.Git
@@ -400,6 +401,7 @@ Executable lamdera
         Lamdera.Parse.Extra
         Lamdera.Perf
         Lamdera.Schedule
+        Lamdera.Timeline
         Lamdera.PostCompile
         Lamdera.Project
         Lamdera.Relative
@@ -478,6 +480,7 @@ Executable lamdera
         Test.WireSchema
         Test.CLI
         Test.LiveServe
+        Test.LiveTimeline
         Test.MultiVersion
         Test.JsOutput
         Test.Upstream0194

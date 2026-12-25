@@ -27,6 +27,7 @@ import qualified Test.WireGolden
 import qualified Test.WireSchema
 import qualified Test.CLI
 import qualified Test.LiveServe
+import qualified Test.LiveTimeline
 import qualified Test.MultiVersion
 import qualified Test.PackageProblem
 import qualified Test.PackageCache
@@ -178,6 +179,7 @@ allTests =
     , scope "Test.WireSchema -> " $ Test.WireSchema.suite
     , scope "Test.CLI -> " $ Test.CLI.suite
     , scope "Test.LiveServe -> " $ Test.LiveServe.suite
+    , scope "Test.LiveTimeline -> " $ Test.LiveTimeline.suite
     , scope "Test.MultiVersion -> " $ Test.MultiVersion.suite
     , scope "Test.Caching -> " $ Test.Caching.suite
     , scope "Test.Ext.ElmPages.Check -> " $ Test.Ext.ElmPages.Check.suite

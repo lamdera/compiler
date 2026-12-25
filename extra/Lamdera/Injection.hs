@@ -581,6 +581,46 @@ injections outputType mode =
 
     $guards
 
+    // For `lamdera timeline`: evaluates code among these definitions, to read the app
+    // (extra/timeline.js). Not with __lamdera_patch, which is not there with
+    // LAMDERA_LIVE_SESSION=0.
+    scope['__lamdera_eval'] = function(code) { return eval(code); };
+
+    // Every update of the harness, handed to the timeline once it is done. Without one (a
+    // visitor's page, see live.js) this is only the call.
+    function _Lamdera_update(update, msg, model) {
+      var timeline = window.__lamdera_timeline;
+      if (!timeline) { return A2(update, msg, model); }
+      var pair;
+      try {
+        pair = A2(update, msg, model);
+      } catch (error) {
+        timeline.record(msg, model, null, error);
+        throw error;
+      }
+      timeline.record(msg, model, pair);
+      return pair;
+    }
+
+    // init's own Cmds can lead to updates before _Platform_initialize is done, which is
+    // before it calls _Lamdera_inject: those are recorded from here.
+    (function() {
+      var initialize = _Platform_initialize;
+      _Platform_initialize = function(flagDecoder, args, init, update, subscriptions, stepperBuilder, impl) {
+        if (!impl || !window.__lamdera_timeline) { return initialize.apply(this, arguments); }
+        var ownUpdate = impl.update;
+        impl.update = F2(function(msg, model) { return _Lamdera_update(ownUpdate, msg, model); });
+        try {
+          return initialize.apply(this, arguments);
+        } catch (error) {
+          window.__lamdera_timeline.failed(error);
+          throw error;
+        } finally {
+          impl.update = ownUpdate;
+        }
+      };
+    })();
+
     function _Lamdera_inject(app, callUpdate, getModel, sendToApp) {
       app.die = app.stop;
 
@@ -593,7 +633,7 @@ injections outputType mode =
 
       callUpdate.call = function(update, msg, model) {
         shouldProxy = $$author$$project$$Lamdera$$Live$$shouldProxy(msg);
-        return A2(update, msg, model);
+        return _Lamdera_update(update, msg, model);
       };
     }
       |]

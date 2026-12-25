@@ -29,6 +29,12 @@ getJsOutput cache =
   readMVar $ jsOutput cache
 
 
+{-| Nothing during a rebuild, which getJsOutput waits for. -}
+getJsOutputIfBuilt :: Cache -> IO (Maybe BS.ByteString)
+getJsOutputIfBuilt cache =
+  tryReadMVar $ jsOutput cache
+
+
 asyncUpdateJsOutput :: Cache -> IO BS.ByteString -> IO ()
 asyncUpdateJsOutput cache recompile =
   asyncUpdateJsOutputWith True cache recompile
