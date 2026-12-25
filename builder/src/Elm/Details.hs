@@ -506,7 +506,8 @@ verifyDependencies writer env@(Env key stuff cache _ _ _) time outline solution 
           in
           do  File.writeBytes_ writer (R.objects    stuff) Opt.eGlobalGraph objs
               File.writeBytes_ writer (R.interfaces stuff) (E.dict32 ModuleName.eCanonical I.eDependencyInterface) ifaces
-              File.writeBytes_ writer (R.details    stuff) eDetails details
+              -- @LAMDERA was writeBytes_, which can overwrite the d.dat from Build.writeDetails
+              File.writeBytes writer (R.details    stuff) eDetails details
               return (Right details)
 
 
