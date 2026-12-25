@@ -50,8 +50,12 @@ module.exports = function()
 	// so we cannot do any optimizations there
 	var isYarnBerry = /\byarn\/(?!1\.)/.test(process.env.npm_config_user_agent || "");
 
+	// pnpm runs bin/lamdera with `node` from a shell script instead of a symlink,
+	// so replacing it with the native binary would break every run after the first
+	var isSymlinked = fs.lstatSync(process.argv[1]).isSymbolicLink();
+
 	// as mentioned in bin/lamdera we cannot do any optimizations on Windows
-	if (process.platform === 'win32' || isYarnBerry)
+	if (process.platform === 'win32' || isYarnBerry || !isSymlinked)
 	{
 		return subBinaryPath;
 	}
