@@ -56,7 +56,8 @@ import qualified Type.UnionFind as UF
 --
 -- An alias has to use all its type variables, so the arguments are all there is to look at
 -- in such a record to adjust its rank, to copy it, or to look for a cycle in it. When some
--- fields are taken away (Unify.unifyTypeExt) that is made true again with onlyUsed.
+-- fields are taken away (Unify.unifyTypeExt), and for a record that is only a part of the
+-- alias (toContent), that is made true again with onlyUsed.
 
 
 
@@ -122,7 +123,18 @@ toContent args tipe =
     I.TExtRec (F.Fields order fields) ext ->
       Structure (ExtRec1 order (NEM.map lazily fields) (T.get ext args))
   where
-    lazily = later . toVariableIn args
+    lazily = later . toPart
+
+    -- `type alias At r = { r | at : { x : Int } }`: the body uses r, the record in it does not.
+    -- With r it would not unify with the { x : Int } of an At that has another r.
+    toPart part =
+      case part of
+        I.TRecord (F.Fields _ fields) ->
+          do  used <- onlyUsed fields args
+              toVariableIn used part
+
+        _ ->
+          toVariableIn args part
 
     toFunction x y ys =
       Structure $ Fun1 (lazily x) $

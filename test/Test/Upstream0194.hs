@@ -467,6 +467,68 @@ suite =
             |])
           ]
 
+    , -- Same: a record inside of such an alias has none of the variables it does not name.
+      scope "records inside of aliases with type variables" $
+        compiles "alias-parts"
+          [ ("src/Main.elm", [text|
+              module Main exposing (calls, fields, pairs, results, some)
+
+              type alias At r =
+                  { r | at : { x : Int, y : Int } }
+
+              type alias Sized r =
+                  { r | size : Int }
+
+              type alias Pair a =
+                  ( { x : Int }, a )
+
+              type alias Answer error =
+                  Result error { code : Int }
+
+              type alias Some r a =
+                  { r | some : { a : a, n : Int } }
+
+              fields : At { name : String } -> At { age : Int } -> Bool
+              fields a b =
+                  a.at == b.at
+
+              pairs : Pair Int -> Pair String -> Bool
+              pairs a b =
+                  Tuple.first a == Tuple.first b
+
+              results : Answer Int -> Answer String -> Bool
+              results a b =
+                  Result.toMaybe a == Result.toMaybe b
+
+              some : Some { name : String } Int -> Some { age : Int } Int -> Bool
+              some a b =
+                  a.some == b.some
+
+              calls : Sized (At {}) -> Sized (At { age : Int }) -> Int
+              calls a b =
+                  across a + across b
+
+              across : At r -> Int
+              across r =
+                  r.at.x
+            |])
+          ]
+
+    , -- and it still has the ones it does name
+      scope "records inside of aliases with type variables, of two types" $
+        fails "alias-parts-differ" "TYPE MISMATCH"
+          [ ("src/Main.elm", [text|
+              module Main exposing (some)
+
+              type alias Some r a =
+                  { r | some : { a : a, n : Int } }
+
+              some : Some { name : String } Int -> Some { name : String } String -> Bool
+              some a b =
+                  a.some == b.some
+            |])
+          ]
+
     , -- reported upstream by someone else; eriktim/elm-protocol-buffers 1.2.0 uses it
       scope "an alias of the empty record has a constructor, in its module and imported" $
         compiles "empty-record-ctor"
