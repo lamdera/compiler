@@ -12,6 +12,9 @@ var child_process = require('child_process');
 // that means that the first run will invoke this file and subsequent
 // runs will call the lamdera binary directly.
 //
+// pnpm creates a shell script that invokes `node` instead of a symlink, so
+// there we keep this file, as on Windows.
+//
 // On Windows, our binary file must be named lamdera.exe for it to run properly.
 // Instead of symlinks, npm creates two files:
 //
