@@ -35,3 +35,7 @@ dist-newstyle/
 # the Windows workflow's stack.yaml without -lstdc++ (see build-windows-x86_64.yml)
 /stack-windows.yaml
 /stack-windows.yaml.lock
+
+# The roundtrip fuzz test pins its tools exactly in its package.json; a lockfile only
+# pinned old transitive dev dependencies that Dependabot kept flagging.
+/test/scenario-alltypes/package-lock.json
