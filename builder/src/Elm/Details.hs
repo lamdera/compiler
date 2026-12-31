@@ -487,10 +487,11 @@ verifyDependencies writer env@(Env key stuff cache _ _ _) time outline solution 
   Task.eio id $
   do  Reporting.report key (Reporting.DStart (Map.size solution))
       mvar <- newEmptyMVar
-      mvars <- R.withRegistryLock cache $ \pkg_writer ->
-        Fork.forkWithKey (verifyDep pkg_writer env mvar solution) solution
-      putMVar mvar mvars
-      deps <- traverse Fork.await mvars
+      -- @LAMDERA keep the lock until the workers finish; they need mvar filled first
+      deps <- R.withRegistryLock cache $ \pkg_writer ->
+        do  mvars <- Fork.forkWithKey (verifyDep pkg_writer env mvar solution) solution
+            putMVar mvar mvars
+            traverse Fork.await mvars
       case sequence deps of
         Left _ ->
           do  home <- R.getElmHome
