@@ -23,6 +23,26 @@ var child_process = require('child_process');
 
 
 var binaryPath = require('../binary.js')();
-child_process
-	.spawn(binaryPath, process.argv.slice(2), { stdio: 'inherit' })
-	.on('exit', process.exit);
+var child = child_process.spawn(binaryPath, process.argv.slice(2), { stdio: 'inherit' });
+
+// Without this, stopping this process would leave the compiler running.
+function forwardSigterm()
+{
+	child.kill('SIGTERM');
+}
+
+process.on('SIGTERM', forwardSigterm);
+
+child.on('exit', function(code, signal)
+{
+	if (signal)
+	{
+		// End the same way as the compiler, rather than reporting success.
+		process.removeListener('SIGTERM', forwardSigterm);
+		process.kill(process.pid, signal);
+	}
+	else
+	{
+		process.exit(code);
+	}
+});
