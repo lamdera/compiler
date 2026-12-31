@@ -4,7 +4,6 @@
 // `lamdera live` does this automatically LDEBUG mode
 
 import * as Sockette from 'sockette';
-import * as Cookie  from 'js-cookie';
 
 // Custom element that isolates Lamdera's dev overlay from user CSS.
 // Elm's vdom patcher calls standard DOM methods (appendChild, childNodes, etc.)
@@ -67,6 +66,25 @@ var msgHandler = function(e) {
   }
 }
 
+// The dev bar's "lamdera live is not running!" overlay. A reload (as after a save, with freeze
+// mode off) closes the socket while the page is still showing, and the overlay used to flash up
+// before the new page did. So it waits a second for the socket to come back, and never shows on a
+// page that is going away. Being back online shows at once.
+let pageGoingAway = false
+let offlineTimer = null
+const reportLiveStatus = function() {
+  if (app === null) { return }
+  if (connected) {
+    if (offlineTimer !== null) { clearTimeout(offlineTimer); offlineTimer = null }
+    app.ports.setLiveStatus.send(true)
+  } else if (!pageGoingAway && offlineTimer === null) {
+    offlineTimer = setTimeout(() => {
+      offlineTimer = null
+      if (!connected && !pageGoingAway && app !== null) { app.ports.setLiveStatus.send(false) }
+    }, 1000)
+  }
+}
+
 // Don't connect if we are inside the error iframe.
 const ws = window.location.href === "about:srcdoc" ? null : Sockette.default(((window.location.protocol === "https:") ? "wss://" : "ws://") + window.location.host + "/_w", {
   timeout: 2e3,
@@ -79,13 +97,14 @@ const ws = window.location.href === "about:srcdoc" ? null : Sockette.default(((w
       if (disconnectedTime !== null && disconnectedTime - new Date() < -10e3) { window.location.reload() }
       disconnectedTime = null
     }
-    if (app !== null) { app.ports.setLiveStatus.send(connected) }
+    reportLiveStatus()
     flushOutbound()
   },
   onmessage: e => {
     msgHandler(e)
     if (clientId !== "" && connected === false) {
       connected = true
+      reportLiveStatus()
       flushOutbound()
     }
   },
@@ -95,19 +114,19 @@ const ws = window.location.href === "about:srcdoc" ? null : Sockette.default(((w
     // console.log(`ws closed`, e)
     connected = false
     disconnectedTime = disconnectedTime || new Date()
-    if (app !== null) { app.ports.setLiveStatus.send(connected) }
+    reportLiveStatus()
   },
   onerror: e => { //
     // console.log(`ws error`, e)
     connected = false
     disconnectedTime = disconnectedTime || new Date()
-    if (app !== null) { app.ports.setLiveStatus.send(connected) }
+    reportLiveStatus()
   }
 })
 
 // Chrome keeps the page a tab showed before for the back button, frozen and with its socket open.
 // It must not stay the leader: the backend would be frozen with it.
-window.addEventListener("pagehide", e => { if (e.persisted && ws !== null) { ws.close() } })
+window.addEventListener("pagehide", e => { pageGoingAway = true; if (e.persisted && ws !== null) { ws.close() } })
 window.addEventListener("pageshow", e => { if (e.persisted) { document.location.reload() } })
 
 const flushOutbound = function() {
@@ -382,12 +401,27 @@ function getRandomInt(max, min=0) {
   return Math.abs(Math.floor(Math.random() * Math.floor(max)) - min)
 }
 
+// The sid cookie, read and written as js-cookie 2 did (path=/, the value as it is: it is only
+// digits and hex), without the library.
+function readCookie(name) {
+  const prefix = name + "="
+  const found = document.cookie.split("; ").find(c => c.indexOf(prefix) === 0)
+  if (typeof found == 'undefined') { return undefined }
+  let value = found.slice(prefix.length)
+  if (value.charAt(0) === '"') { value = value.slice(1, -1) }
+  try { return decodeURIComponent(value) } catch (e) { return value }
+}
+
+function writeCookie(name, value) {
+  document.cookie = name + "=" + encodeURIComponent(value) + "; path=/; samesite=lax"
+}
+
 function getSessionId() {
-  let sid = Cookie.get('sid')
+  let sid = readCookie('sid')
   if (typeof sid == 'undefined') {
     // Make the cid look similar to production sec-websocket-key clientIds
     const newSid = getRandomInt(1000000,10000).toString().padEnd(40,"c04b8f7b594cdeedebc2a8029b82943b0a620815")
-    Cookie.set('sid', newSid, { sameSite: 'lax' })
+    writeCookie('sid', newSid)
     return newSid
   } else {
     return sid
