@@ -20,6 +20,6 @@ whitespace.
 
 ## Development guide
 
-Check out the [extra/readme.md](extra/readme.md) for more information on how to get started with development.
+Check out the [extra/readme.md](../extra/readme.md) for more information on how to get started with development.
 
 If you're planning on embarking on a feature, come chat with us on the [Lamdera Discord](https://dashboard.lamdera.app/docs/discuss) as it's possible we're already working on it, or have some thoughts that will be helpful to get the best result and ensure it can be merged quickly.

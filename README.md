@@ -24,7 +24,7 @@ To uninstall, simply delete the `lamdera` binary.
 
 ## Usage
 
-The Lamdera compiler is an [un-fork](/releases/open-source-compiler) of the Elm compiler, with additional features and extensions.
+The Lamdera compiler is an [un-fork](https://dashboard.lamdera.app/releases/open-source-compiler) of the Elm compiler, with additional features and extensions.
 
 ## Extended & backwards compatible
 
@@ -37,7 +37,7 @@ The Lamdera compiler CLI has the following differences from the official Elm com
 | Elm 0.19 language       | ✅           | ✅               |       |
 | `repl`                  | ✅           | ✅               |       |
 | `init`                  | ✅           | ⚠️               | Initialises an Elm project setup for Lamdera |
-| `reactor`               | ✅           | ⚠️               | Renamed to `live`, full stack, live/hot reload, with [interactive UI source maps](/releases/v1-1-0) |
+| `reactor`               | ✅           | ⚠️               | Renamed to `live`, full stack, live/hot reload, with [interactive UI source maps](https://dashboard.lamdera.app/releases/v1-1-0) |
 | `make`                  | ✅           | ✅ ➕            | Adds:<br/>`--optimize-legible` non-obfuscated build<br/>`--no-wire` skips [Lamdera Wire](https://dashboard.lamdera.app/docs/wire) gen |
 | `install`               | ✅           | ✅ ➕            | Adds `lamdera/*` packages |
 | `diff` `bump` `publish` | ✅           | ❌ Deactivated   | All Lamdera projects use Elm packages from the Elm ecosystem, so continue to use `elm` for this. |
