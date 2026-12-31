@@ -457,6 +457,7 @@ Executable lamdera
         Test.BinaryCounts
         Test.ElmiTypeTable
         Test.CompilePerf
+        Test.UnfinishedBuild
         Test.LiveMemory
         Test.HotPatch
         Test.LiveStylesheets
