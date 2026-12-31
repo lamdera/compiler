@@ -38,3 +38,7 @@ dist-newstyle/
 
 # @LAMDERA test/elm-test-suite.sh clones the community Elm test suite here
 /test/elm-test-suite/
+
+# The roundtrip fuzz test pins its tools exactly in its package.json; a lockfile only
+# pinned old transitive dev dependencies that Dependabot kept flagging.
+/test/scenario-alltypes/package-lock.json
