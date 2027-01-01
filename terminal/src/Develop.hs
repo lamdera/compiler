@@ -50,6 +50,7 @@ import qualified Lamdera.Repl
 import qualified Lamdera.CLI.LocalOnly as LocalOnly
 import qualified Lamdera.CLI.LiveServe as LiveServe
 import qualified Lamdera.ReverseProxy
+import qualified Lamdera.Timeline as Timeline
 import qualified Lamdera.TypeHash
 import qualified Lamdera.PostCompile
 
@@ -112,6 +113,7 @@ runWithRoot root (Flags maybePort maybeBind shouldOpenBrowser inMemory serveFlag
           else pure Nothing
 
       liveState <- liftIO $ Live.init
+      timeline <- Timeline.init -- @LAMDERA what `lamdera timeline` asks
 
       sentryCache <- liftIO $ Sentry.init
 
@@ -226,10 +228,11 @@ runWithRoot root (Flags maybePort maybeBind shouldOpenBrowser inMemory serveFlag
         -- So if the user has accidentally run `lamdera live` in a subfolder of their project root, this next line is relying on the
         -- `Dir.setCurrentDirectory root` at the top of this file to have worked correctly – which it seems it doesn't always do.
         <|> LocalOnly.localOnly (serveDirectoryWith directoryConfig ".")
-        <|> Live.serveWebsocket root liveState
+        <|> Live.serveWebsocket root timeline liveState
         <|> route [ ("_r/:endpoint", method POST $ Live.serveRpc liveState port) ] -- POST only, like production
         <|> route [ ("_patch", servePatch sentryCache memory) ] -- @LAMDERA live session hot patches, see Lamdera.HotPatch
         <|> route [ ("_c", Lamdera.Repl.serve root Live.jsonResponse Live.error404) ]
+        <|> Live.serveTimeline timeline root port (Sentry.getJsOutputIfBuilt sentryCache) liveState -- @LAMDERA only this computer, like all of /_x
         <|> Live.openEditorHandler root
         <|> Live.serveExperimental root
         <|> Live.serveBem liveState
@@ -356,7 +359,7 @@ serveElm sentryCache path =
   do  guard (takeExtension path == ".elm")
       modifyResponse (setContentType "text/html")
       js <- liftIO $ Sentry.getJsOutput sentryCache
-      writeBS js
+      Timeline.writePage js -- @LAMDERA
 
 
 compileToBuilder :: FilePath -> IO BS.ByteString

@@ -42,6 +42,7 @@ main =
     [ ( "Develop:"
       , [ init
         , withCores Lamdera.CLI.live
+        , Lamdera.CLI.timeline
         , withCores Lamdera.CLI.check
         , withCores repl
         , Lamdera.CLI.backend

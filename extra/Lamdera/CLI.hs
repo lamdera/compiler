@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Lamdera.CLI (live, login, check, deploy, reset, update, annotate, eval, backend, format, app, status, keys, env, domain, domains, logs, events, metrics, appArgs, appFlags, statusFlags, keysArgs, keysFlags, envArgs, envFlags, domainsArgs, domainsFlags, logsFlags, eventsArgs, eventsFlags, metricsFlags) where
+module Lamdera.CLI (live, timeline, timelineArgs, timelineFlags, login, check, deploy, reset, update, annotate, eval, backend, format, app, status, keys, env, domain, domains, logs, events, metrics, appArgs, appFlags, statusFlags, keysArgs, keysFlags, envArgs, envFlags, domainsArgs, domainsFlags, logsFlags, eventsArgs, eventsFlags, metricsFlags) where
 
 import Text.Read (readMaybe)
 import qualified Text.PrettyPrint.ANSI.Leijen as P
@@ -23,7 +23,11 @@ import qualified Lamdera.CLI.Domains
 import qualified Lamdera.CLI.Logs
 import qualified Lamdera.CLI.Events
 import qualified Lamdera.CLI.Keys
+import qualified Lamdera.CLI.Timeline
+import qualified Lamdera.Timeline
+import qualified Data.Text as T
 import Lamdera.CLI.Dashboard (appName_, int_, text_, verb, choice)
+import Lamdera.CLI.Timeline (event_, path_)
 
 
 live :: Terminal.Command
@@ -53,6 +57,62 @@ live =
         |-- flag "app" appName_ "The app --serve shares, if not the one of this project's `lamdera` git remote"
   in
   Terminal.Command "live" (Common summary) details example noArgs liveFlags Develop.run
+
+
+timeline :: Terminal.Command
+timeline =
+  let
+    summary =
+      "See what happened in the app `lamdera live` runs, without a browser: each msg with what it changed and sent, and the models after it."
+
+    details =
+      "The `timeline` command shows what happens in the app of a running `lamdera live`:"
+
+    example =
+      stack
+        [ examples
+            [ "lamdera timeline                         # the last 30 events, a line each"
+            , "lamdera timeline --since a12 --msg Todo  # after event a12, with Todo in the msg's name"
+            , "lamdera timeline --not Tick,GotTime      # without those"
+            , "lamdera timeline show a12                # its value, what it changed, its Cmds"
+            , "lamdera timeline model be.todos          # a part of the models now (a12 be.todos: after a12)"
+            ]
+        , reflow "An event is a letter and a number, a12: every page load (a tab, or a reload) is a run with its own letter, and a0 is its start. fe is the frontend model, be the backend model, which one of the tabs runs: with no page open, nothing runs."
+        , reflow "A page keeps its last 500 events until it reloads, which it does after every edit (not in freeze mode)."
+        , reflow "Right after an edit, an answer can still be of the code from before it. It says so while the app is compiled and until the page has the new code, but not in the first moment, before `lamdera live` has noticed the edit."
+        , reflow "This opens a page from the terminal:"
+        , examples [ T.unpack (Lamdera.Timeline.openCommand "http://localhost:8000") ]
+        , reflow "Keep logs outside the project: lamdera live reloads the page when a file in it changes."
+        , reflow "Values are cut to keep the output short: --full shows them whole."
+        ]
+  in
+  Terminal.Command "timeline" (Common summary) details example timelineArgs timelineFlags Lamdera.CLI.Timeline.run
+
+
+timelineArgs :: Args Lamdera.CLI.Timeline.Args
+timelineArgs =
+  oneOf
+    [ require0 Lamdera.CLI.Timeline.List
+    , require1 (const Lamdera.CLI.Timeline.List) (verb "list")
+    , require2 (\_ event -> Lamdera.CLI.Timeline.Show event) (verb "show") event_
+    , require1 (const (Lamdera.CLI.Timeline.Model Nothing Nothing)) (verb "model")
+    , require2 (\_ event -> Lamdera.CLI.Timeline.Model (Just event) Nothing) (verb "model") event_
+    , require2 (\_ path -> Lamdera.CLI.Timeline.Model Nothing (Just path)) (verb "model") path_
+    , require3 (\_ event path -> Lamdera.CLI.Timeline.Model (Just event) (Just path)) (verb "model") event_ path_
+    ]
+
+
+timelineFlags :: Flags Lamdera.CLI.Timeline.Flags
+timelineFlags =
+  flags Lamdera.CLI.Timeline.Flags
+    |-- onOff "full" "Values whole, however long they are."
+    |-- flag "since" event_ "Only events after this one."
+    |-- flag "run" (text_ "run" ["a"]) "Only this page load, by its letter. For model the default is the one that runs the backend."
+    |-- flag "kind" (choice "kind" Lamdera.CLI.Timeline.kinds) "Only events of this kind: fe (a FrontendMsg), toFrontend, be (a BackendMsg), toBackend, rpc, set (lamdera live put another model there), or frontend and backend for both of each."
+    |-- flag "msg" (text_ "msg name" ["Todo"]) "Only msgs with this in their constructor's name, in any case."
+    |-- flag "not" (text_ "msg name" ["Tick", "Tick,GotTime"]) "Not the msgs with this in their name. Several with commas."
+    |-- flag "limit" (int_ "number" ["30", "200"]) "How many lines to list, the last ones (default: 30). What a timer does is one line, and so are 3 or more events in a row that do the same."
+    |-- flag "port" port_ "The port of the `lamdera live` (default: 8000)."
 
 
 port_ :: Parser Int
