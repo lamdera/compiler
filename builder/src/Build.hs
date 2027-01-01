@@ -152,6 +152,7 @@ fromExposed writer style root stuff details docsGoal exposed@(NE.List e es) =
         Right foreigns ->
           do  rmvar <- newEmptyMVar
               sched <- makeScheduler stuff statuses -- @LAMDERA see Lamdera.Schedule
+              Details.begin stuff -- @LAMDERA see UNFINISHED BUILDS in Elm.Details
               resultMVars <- Fork.forkWithKey (checkModule writer env foreigns rmvar sched) statuses
               putMVar rmvar resultMVars
               results <- traverse Fork.await resultMVars
@@ -209,6 +210,7 @@ fromPaths writer style root stuff details paths =
                   do  -- compile
                       rmvar <- newEmptyMVar
                       sched <- makeScheduler stuff statuses -- @LAMDERA see Lamdera.Schedule
+                      Details.begin stuff -- @LAMDERA see UNFINISHED BUILDS in Elm.Details
                       resultsMVars <- Fork.forkWithKey (checkModule writer env foreigns rmvar sched) statuses
                       putMVar rmvar resultsMVars
                       rrootMVars <- traverse (Fork.fork_ . checkRoot env resultsMVars) sroots
@@ -1001,6 +1003,7 @@ fromRepl writer root stuff details source =
                 Right foreigns ->
                   do  rmvar <- newEmptyMVar
                       sched <- makeScheduler stuff statuses -- @LAMDERA see Lamdera.Schedule
+                      Details.begin stuff -- @LAMDERA see UNFINISHED BUILDS in Elm.Details
                       resultMVars <- Fork.forkWithKey (checkModule writer env foreigns rmvar sched) statuses
                       putMVar rmvar resultMVars
                       results <- traverse Fork.await resultMVars

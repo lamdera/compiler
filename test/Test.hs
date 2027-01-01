@@ -17,6 +17,7 @@ import qualified Test.Caching
 import qualified Test.BinaryCounts
 import qualified Test.ElmiTypeTable
 import qualified Test.CompilePerf
+import qualified Test.UnfinishedBuild
 import qualified Test.LiveMemory
 import qualified Test.HotPatch
 import qualified Test.LiveStylesheets
@@ -30,6 +31,7 @@ import qualified Test.LiveServe
 import qualified Test.LiveTimeline
 import qualified Test.MultiVersion
 import qualified Test.PackageProblem
+import qualified Test.PrintFailure
 import qualified Test.PackageCache
 import qualified Test.ReplWorker
 import qualified Test.Ext.ElmPages.Check
@@ -187,6 +189,7 @@ allTests =
     , scope "Test.TypeHashes -> " $ Test.TypeHashes.suite
     , scope "Test.Check -> " $ Test.Check.suite
     , scope "Test.PackageProblem -> " $ Test.PackageProblem.suite
+    , scope "Test.PrintFailure -> " $ Test.PrintFailure.suite
     , scope "Test.PackageCache -> " $ Test.PackageCache.suite
     , scope "Test.ReplWorker -> " $ Test.ReplWorker.suite
     , scope "Lamdera.Evergreen.TestMigrationHarness -> " $ Test.Lamdera.Evergreen.TestMigrationHarness.suite
@@ -203,6 +206,7 @@ allTests =
     , scope "Test.BinaryCounts -> " $ Test.BinaryCounts.suite
     , scope "Test.ElmiTypeTable -> " $ Test.ElmiTypeTable.suite
     , scope "Test.CompilePerf -> " $ Test.CompilePerf.suite
+    , scope "Test.UnfinishedBuild -> " $ Test.UnfinishedBuild.suite
     , scope "Test.LiveMemory -> " $ Test.LiveMemory.suite
     , scope "Test.HotPatch -> " $ Test.HotPatch.suite
     , scope "Test.LiveStylesheets -> " $ Test.LiveStylesheets.suite

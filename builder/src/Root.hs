@@ -22,6 +22,7 @@ module Root
   , objects
   , elmi
   , elmo
+  , unfinished -- @LAMDERA
   --
   , Path(..)
   , toAbsolutePath
@@ -137,6 +138,11 @@ interfaces (Stuff stuff) = stuff </> "i.dat"
 objects    (Stuff stuff) = stuff </> "o.dat"
 
 
+-- @LAMDERA there while a build is writing, see UNFINISHED BUILDS in Elm.Details
+unfinished :: Stuff -> FilePath
+unfinished (Stuff stuff) = stuff </> "unfinished"
+
+
 elmi :: Stuff -> Module.Name -> FilePath
 elmo :: Stuff -> Module.Name -> FilePath
 
@@ -182,15 +188,17 @@ data PROJECT
 
 withRootLock :: Root -> (File.Writer t -> Stuff -> IO a) -> IO a
 withRootLock root callback =
-  File.withWriter $ \writer ->
-    do  stuff@(Stuff dir) <- getStuff root
-        Lock.withFileLock (dir </> "lock") Lock.Exclusive (\_ -> callback writer stuff)
-          & Lamdera.alternativeImplementation (do
-              Lamdera.debug "🔒 withRootLock"
-              !res <- Lock.withFileLock (dir </> "lock") Lock.Exclusive (\_ -> callback writer stuff)
-              Lamdera.debug "🔓 unlocking withRootLock"
-              pure res
-            )
+  -- @LAMDERA withWriter goes inside the lock so background writes finish first
+  do  stuff@(Stuff dir) <- getStuff root
+      let locked = Lock.withFileLock (dir </> "lock") Lock.Exclusive $ \_ ->
+            File.withWriter $ \writer -> callback writer stuff
+      locked
+        & Lamdera.alternativeImplementation (do
+            Lamdera.debug "🔒 withRootLock"
+            !res <- locked
+            Lamdera.debug "🔓 unlocking withRootLock"
+            pure res
+          )
 
 
 

@@ -12,6 +12,9 @@ var child_process = require('child_process');
 // that means that the first run will invoke this file and subsequent
 // runs will call the lamdera binary directly.
 //
+// pnpm creates a shell script that invokes `node` instead of a symlink, so
+// there we keep this file, as on Windows.
+//
 // On Windows, our binary file must be named lamdera.exe for it to run properly.
 // Instead of symlinks, npm creates two files:
 //
@@ -23,6 +26,26 @@ var child_process = require('child_process');
 
 
 var binaryPath = require('../binary.js')();
-child_process
-	.spawn(binaryPath, process.argv.slice(2), { stdio: 'inherit' })
-	.on('exit', process.exit);
+var child = child_process.spawn(binaryPath, process.argv.slice(2), { stdio: 'inherit' });
+
+// Without this, stopping this process would leave the compiler running.
+function forwardSigterm()
+{
+	child.kill('SIGTERM');
+}
+
+process.on('SIGTERM', forwardSigterm);
+
+child.on('exit', function(code, signal)
+{
+	if (signal)
+	{
+		// End the same way as the compiler, rather than reporting success.
+		process.removeListener('SIGTERM', forwardSigterm);
+		process.kill(process.pid, signal);
+	}
+	else
+	{
+		process.exit(code);
+	}
+});
