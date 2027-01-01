@@ -211,7 +211,7 @@ function livePage() {
   const sent = [];
   let socket;
   function WebSocket() { socket = this; this.send = text => sent.push(JSON.parse(text)) }
-  const window = { location: { host: 'localhost' }, __lamdera_timeline_page: T.page, __lamdera_eval: load(page) };
+  const window = { addEventListener() {}, location: { host: 'localhost' }, __lamdera_timeline_page: T.page, __lamdera_eval: load(page) };
   const document = { cookie: '', addEventListener() {}, getElementById: () => null };
   const Elm = { Lamdera: { Live: { init() { throw new Error('TODO') } } } };
   new Function('window', 'document', 'WebSocket', 'localStorage', 'Elm', fs.readFileSync(path.join(__dirname, '../../extra/dist/live.js'), 'utf8'))(window, document, WebSocket, { getItem: () => null }, Elm);

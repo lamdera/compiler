@@ -42,6 +42,7 @@ import EasyTest
 import Lamdera.CLI.LiveServe
 import qualified Lamdera.CLI.LocalOnly as LocalOnly
 import qualified Lamdera.CLI.Live as Live
+import qualified Lamdera.Timeline as Timeline
 import qualified SocketServer
 
 
@@ -229,12 +230,13 @@ socketIds = do
     mLeader <- SocketServer.leaderInit
     mChan <- newBroadcastChan
     beState <- newTVarIO "{}"
+    timeline <- Timeline.init
     port <- freePort
     let
       config =
         Server.setPort port $ Server.setBind "127.0.0.1" $ Server.setVerbose False $
           Server.setAccessLog Server.ConfigNoLog $ Server.setErrorLog Server.ConfigNoLog mempty
-    server <- forkIO $ Server.httpServe config $ Live.serveWebsocket "." (mClients, mLeader, mChan, beState)
+    server <- forkIO $ Server.httpServe config $ Live.serveWebsocket "." timeline (mClients, mLeader, mChan, beState)
     (`finally` killThread server) $
       bracket (connected port (250 :: Int)) NS.close $ \one -> do
         first <- idFrom one ""
